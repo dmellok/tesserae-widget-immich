@@ -288,7 +288,7 @@ def test_pickers_carry_location(monkeypatch) -> None:
         "exifInfo": {"city": "Lyon", "country": "France"},
     }
     monkeypatch.setattr(server, "_fetch_random_assets", lambda *a, **k: [asset])
-    monkeypatch.setattr(server, "_album_image_ids", lambda *a, **k: None)
+    monkeypatch.setattr(server, "_album_image_pool", lambda *a, **k: None)
     monkeypatch.setattr(server, "_unwrap_token", lambda stored: stored)
     lib = {"url": "http://immich", "api_key_secret": "key"}
     picked = server._pick_asset_random(lib)
@@ -369,7 +369,8 @@ def test_album_timeline_lists_every_members_images(monkeypatch) -> None:
     seen: set[str] = set()
     for _ in range(60):
         fake.bucket_calls.clear()
-        seen.update(server._album_image_ids("http://immich", "key", "album-1"))
+        images, _remaining = server._album_image_pool("http://immich", "key", "album-1")
+        seen.update(image["id"] for image in images)
         # One bucket per render, however many the album has.
         assert len(fake.bucket_calls) == 1
     assert seen == {"mine", "partner-1", "partner-2"}
@@ -380,7 +381,7 @@ def test_album_timeline_weights_buckets_by_count(monkeypatch) -> None:
     fake = _FakeTimeline()
     monkeypatch.setattr(server, "fetch_json", fake)
     for _ in range(400):
-        server._album_image_ids("http://immich", "key", "album-1")
+        server._album_image_pool("http://immich", "key", "album-1")
     # Counts are 4 and 1, so the August bucket comes up about 80% of the time.
     august = fake.bucket_calls.count("2026-08-01T00:00:00.000Z") / len(fake.bucket_calls)
     assert 0.7 < august < 0.9
@@ -396,8 +397,8 @@ def test_album_timeline_skips_a_bucket_without_images(monkeypatch) -> None:
     }
     monkeypatch.setattr(server, "fetch_json", fake)
     for _ in range(40):
-        ids = server._album_image_ids("http://immich", "key", "album-1")
-        assert ids and "clip" not in ids
+        images, _remaining = server._album_image_pool("http://immich", "key", "album-1")
+        assert images and all(image["id"] != "clip" for image in images)
 
 
 def test_album_pick_covers_partner_assets(monkeypatch) -> None:

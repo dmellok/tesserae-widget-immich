@@ -73,18 +73,33 @@ export default function render(shadow, ctx) {
 
   const scale = data.scale || opts.scale || "fit";
   const fit = objectFitFor(scale);
-  const src = escapeHtml(data.image_url);
+  const paired = ["row", "column"].includes(data.pair_layout)
+    && data.pair_primary_url && data.pair_mate_url;
+  const layout = paired && data.pair_layout === "column" ? "column" : "row";
   const showCaption = data.show_caption !== false && opts.show_caption !== false;
   const caption = showCaption ? captionFor(data) : "";
+  const tile = (url) => {
+    const src = escapeHtml(url);
+    return `<div class="pi-tile">
+      ${scale === "blurred" ? `<img class="pi-backdrop" src="${src}" alt="" aria-hidden="true">` : ""}
+      <img class="pi-photo" src="${src}" alt="" loading="eager">
+    </div>`;
+  };
 
-  // ``object-fit`` lives on the inline ``style`` attribute on
-  // ``<img>`` so it outranks ``spectra-widgets.css`` ``.w.is-bleed
-  // > img``, which otherwise hardcodes ``cover`` and ignores the
-  // cell's scale option.
   shadow.innerHTML = `
     ${css}
     <style>
-      .pi-frame { position: relative; overflow: hidden; }
+      .pi-frame { overflow: hidden; }
+      .pi-tiles { position: absolute; inset: 0; display: flex; flex-direction: ${layout}; }
+      .pi-tiles:has(.pi-tile + .pi-tile) { gap: 2px; }
+      .pi-tile { position: relative; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
+      .pi-photo {
+        position: relative;
+        width: 100%;
+        height: 100%;
+        display: block;
+        object-fit: ${fit};
+      }
       .pi-backdrop {
         position: absolute;
         inset: 0;
@@ -109,9 +124,21 @@ export default function render(shadow, ctx) {
       }
     </style>
     <div class="w is-bleed pi-frame" data-widget="picture_immich">
-      ${scale === "blurred" ? `<img class="pi-backdrop" src="${src}" alt="" aria-hidden="true">` : ""}
-      <img src="${src}" alt="" loading="eager"
-           style="position:relative;width:100%;height:100%;display:block;object-fit:${fit};object-position:center;">
+      <div class="pi-tiles">
+        ${tile(paired ? data.pair_primary_url : data.image_url)}
+        ${paired ? tile(data.pair_mate_url) : ""}
+      </div>
       ${caption ? `<div class="pi-caption">${escapeHtml(caption)}</div>` : ""}
     </div>`;
+
+  if (paired) {
+    const [primary, mate] = shadow.querySelectorAll(".pi-tile");
+    const matePhoto = mate.querySelector(".pi-photo");
+    const showSingle = () => {
+      mate.remove();
+      for (const img of primary.querySelectorAll("img")) img.src = data.image_url;
+    };
+    matePhoto.addEventListener("error", showSingle, { once: true });
+    if (matePhoto.complete && !matePhoto.naturalWidth) showSingle();
+  }
 }

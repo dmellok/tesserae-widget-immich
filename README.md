@@ -9,7 +9,7 @@ Immich servers.
   **Widgets → Immich** in the Tesserae admin. Each library is a
   saved URL + API key.
 - Add a cell on a page, pick the widget, pick a library, pick a mode.
-- The cell paints a single photo per render. API keys never leave
+- The cell paints one photo per render by default. API keys never leave
   the server; the panel client only sees a Tesserae-proxied
   preview URL.
 
@@ -73,6 +73,14 @@ even though such photos exist; put them in an album or under a tag and point
 the cell at that. A photo whose size Immich doesn't report is left out of a
 fixed shape.
 
+**Split view** starts with a photo from the selected mode. If a portrait
+was picked for a wide cell, it pairs two different portraits side by side.
+If a landscape was picked for a tall cell, it stacks two different landscapes.
+A square photo, a photo that already suits the cell, or a pinned photo stays
+single. The second photo comes from the same memory, library, album or tag
+selection as the first. The search is bounded, so a cell can stay single even
+when there are more matching photos elsewhere in a large collection.
+
 The shape comes from Immich's photo size (an album's timeline `ratio`, so no
 extra calls). Lineups lists, for each frame, only the photos that frame is
 shown, and counts them the same way.
@@ -100,16 +108,16 @@ once the cell has no list to offer.
 ## Install (when published to the catalog)
 
 Open **Settings → Widgets → Browse** in Tesserae and search for
-*Picture, Immich*. One click installs the widget into your
-`data/plugins/` directory.
+*Picture, Immich*. Install the widget from its catalog entry.
 
 ## Manual install (development)
 
-```sh
-cp -r /path/to/this/repo /path/to/tesserae/data/plugins/picture_immich
-```
-
-Restart Tesserae, then **Widgets → Immich** appears in the admin nav.
+Package the widget files under a top-level `picture_immich` directory in a
+ZIP, then select **Upload widget** under **Settings → Widgets**. Restart
+Tesserae to load its admin and image routes. On hosts that load local
+uploads before catalog widgets, the upload takes precedence over a catalog
+copy with the same ID. Removing the upload and restarting returns to the
+catalog copy if it is installed.
 
 ## Configuration
 

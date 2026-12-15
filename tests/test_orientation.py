@@ -133,20 +133,15 @@ def test_album_timeline_keeps_images_of_the_shape_by_ratio(server, monkeypatch) 
         return cols
 
     monkeypatch.setattr(server, "fetch_json", fake)
-    assert server._album_image_ids(
+    images, _remaining = server._album_image_pool(
         "http://immich", "key", "al", frozenset({"portrait"})
-    ) == [
-        "t1",
-        "t2",
-    ]
+    )
+    assert [image["id"] for image in images] == ["t1", "t2"]
     # No bucket holds the shape: the images are returned anyway.
-    assert server._album_image_ids(
+    images, _remaining = server._album_image_pool(
         "http://immich", "key", "al", frozenset({"square"})
-    ) == [
-        "w1",
-        "t1",
-        "t2",
-    ]
+    )
+    assert [image["id"] for image in images] == ["w1", "t1", "t2"]
 
 
 def test_memory_prefers_the_shape(server, monkeypatch) -> None:
@@ -454,3 +449,83 @@ def test_an_album_timeline_without_ratios_is_no_proof_of_absence(
     monkeypatch.setattr(server, "_post_json", lambda *a: [WIDE, TALL])
     out = _fixed(server, mode="albums_tags", album_id=["al"])
     assert out["asset_id"] == "tall"
+
+
+@pytest.mark.parametrize(
+    ("photo", "size", "layout", "pane"),
+    [(TALL, (801, 480), "row", "w=401&h=480"), (WIDE, (480, 801), "column", "w=480&h=401")],
+)
+def test_split_pairs_distinct_photos_in_the_opposite_cell(server, monkeypatch, photo, size, layout, pane):
+    candidates = [photo, photo, {**photo, "id": "clip", "type": "VIDEO"},
+                  SQUARE, {**photo, "id": "mate"}]
+    monkeypatch.setattr(server, "_fetch_random_assets", lambda *a, **kw: candidates)
+    result = server.fetch(
+        {"library_id": "home", "mode": "random", "orientation": "splitview", "resolution": "full"},
+        {}, ctx={"cell_w": size[0], "cell_h": size[1]},
+    )
+    assert result["asset_id"] == photo["id"]
+    assert result["pair_layout"] == layout
+    assert result["pair_primary_url"].endswith(f"/{photo['id']}?{pane}&full=1")
+    assert result["pair_mate_url"].endswith(f"/mate?{pane}&full=1")
+    assert result["image_url"].endswith(f"?w={size[0]}&h={size[1]}&full=1")
+
+
+@pytest.mark.parametrize(
+    ("photo", "ctx"),
+    [(WIDE, {"cell_w": 800, "cell_h": 480}), (TALL, {"cell_w": 800, "cell_h": 800}),
+     (TALL, {}), (SQUARE, {"cell_w": 800, "cell_h": 480})],
+)
+def test_split_keeps_one_when_primary_does_not_need_a_mate(server, monkeypatch, photo, ctx):
+    monkeypatch.setattr(server, "_fetch_random_assets", lambda *a, **kw: [photo, {**photo, "id": "mate"}])
+    result = server.fetch({"library_id": "home", "mode": "random", "orientation": "splitview"}, {}, ctx=ctx)
+    assert result["asset_id"] == photo["id"]
+    assert "pair_mate_url" not in result
+
+
+def test_split_retry_keeps_every_filter_and_has_short_timeout(server, monkeypatch):
+    calls = []
+
+    def assets(base, key, album_id=None, tag_id=None, **kwargs):
+        calls.append((album_id, tag_id, kwargs.get("timeout")))
+        return [TALL] * server.SEARCH_BATCH if len(calls) == 1 else [{**TALL, "id": "mate"}]
+
+    monkeypatch.setattr(server, "_fetch_random_assets", assets)
+    opts = {"library_id": "home", "mode": "albums_tags", "orientation": "splitview",
+            "match": "all", "album_id": ["shared"], "tag_id": ["tag"]}
+    result = server.fetch(opts, {}, ctx={"panel_w": 800, "panel_h": 480})
+    assert result["pair_mate_url"].endswith("/mate?w=400&h=480")
+    assert calls == [(["shared"], ["tag"], None), (["shared"], ["tag"], server.SPLIT_RETRY_TIMEOUT_S)]
+
+
+def test_split_shared_album_can_use_a_second_timeline_bucket(server, monkeypatch):
+    calls = []
+
+    def api(url, *, headers, timeout):
+        if "/timeline/buckets" in url:
+            return [{"timeBucket": "first"}, {"timeBucket": "second"}]
+        if "/timeline/bucket" in url:
+            calls.append((url, timeout))
+            photo = "owner" if "timeBucket=first" in url else "partner"
+            return {"id": [photo], "ratio": [0.75]}
+        return {**TALL, "id": "owner"}
+
+    monkeypatch.setattr(server, "fetch_json", api)
+    monkeypatch.setattr(server.random, "choices", lambda *a, **kw: [0])
+    result = server.fetch(
+        {"library_id": "home", "mode": "albums_tags", "orientation": "splitview", "album_id": ["shared"]},
+        {}, ctx={"cell_w": 800, "cell_h": 480},
+    )
+    assert result["pair_mate_url"].endswith("/partner?w=400&h=480")
+    assert len(calls) == 2 and calls[1][1] == server.SPLIT_RETRY_TIMEOUT_S
+    assert all("albumId=shared" in url for url, _timeout in calls)
+
+
+def test_split_pinned_photo_stays_single(server, monkeypatch):
+    monkeypatch.setattr(server, "_detail_asset", lambda *a: TALL)
+    monkeypatch.setattr(server, "_fetch_random_assets", lambda *a, **kw: pytest.fail("pin must skip search"))
+    result = server.fetch(
+        {"library_id": "home", "mode": "random", "orientation": "splitview", "pinned_asset": "tall"},
+        {}, ctx={"cell_w": 800, "cell_h": 480},
+    )
+    assert result["asset_id"] == "tall"
+    assert "pair_mate_url" not in result

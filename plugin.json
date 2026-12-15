@@ -105,9 +105,13 @@
         {
           "value": "square",
           "label": "Square"
+        },
+        {
+          "value": "splitview",
+          "label": "Split view"
         }
       ],
-      "help": "Auto shows photos the shape of this cell on each frame when the dashboard is on both portrait and landscape frames, and any photo otherwise. Match the frame always does this, so a portrait cell on a landscape frame shows portrait photos. Both keep square photos, and show any photo when none found has that shape. Portrait, Landscape and Square show only photos of that shape, and say so when none is found."
+      "help": "Auto matches the cell's shape when the dashboard is on both portrait and landscape frames. Match the frame always tries to match. Both keep squares and fall back to any photo. Portrait, Landscape and Square only show photos of that shape. Split view pairs two portraits in a wide cell or two landscapes in a tall cell when the first photo is the opposite shape and a second is available."
     },
     {
       "name": "scale",
