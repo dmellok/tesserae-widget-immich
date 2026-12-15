@@ -133,12 +133,18 @@ export default function render(shadow, ctx) {
 
   if (paired) {
     const [primary, mate] = shadow.querySelectorAll(".pi-tile");
-    const matePhoto = mate.querySelector(".pi-photo");
-    const showSingle = () => {
-      mate.remove();
-      for (const img of primary.querySelectorAll("img")) img.src = data.image_url;
+    const onError = (failed, survivor, url) => {
+      const photo = failed.querySelector(".pi-photo");
+      const showSingle = () => {
+        if (!failed.parentNode || !survivor.parentNode) return;
+        failed.remove();
+        if (failed === primary) shadow.querySelector(".pi-caption")?.remove();
+        for (const img of survivor.querySelectorAll("img")) img.src = url;
+      };
+      photo.addEventListener("error", showSingle, { once: true });
+      if (photo.complete && !photo.naturalWidth) showSingle();
     };
-    matePhoto.addEventListener("error", showSingle, { once: true });
-    if (matePhoto.complete && !matePhoto.naturalWidth) showSingle();
+    onError(primary, mate, data.pair_mate_full_url || data.pair_mate_url);
+    onError(mate, primary, data.image_url);
   }
 }

@@ -529,3 +529,36 @@ def test_split_pinned_photo_stays_single(server, monkeypatch):
     )
     assert result["asset_id"] == "tall"
     assert "pair_mate_url" not in result
+
+
+def test_split_memory_mate_stays_in_selected_memory(server, monkeypatch):
+    monkeypatch.setattr(server, "fetch_json", lambda *a, **kw: [
+        {"assets": [{**TALL, "exifInfo": {}}], "data": {"year": 1}},
+        {"assets": [{**TALL, "id": "other-memory", "exifInfo": {}}], "data": {"year": 2}},
+    ])
+    opts = {"library_id": "home", "mode": "memory", "orientation": "splitview"}
+    result = server.fetch(opts, {}, ctx={"cell_w": 800, "cell_h": 480})
+    assert result["asset_id"] in {"tall", "other-memory"}
+    assert "pair_mate_url" not in result
+
+
+def test_split_memory_can_pair_within_one_memory(server, monkeypatch):
+    monkeypatch.setattr(server, "fetch_json", lambda *a, **kw: [
+        {"assets": [{**TALL, "exifInfo": {}}, {**TALL, "id": "mate", "exifInfo": {}}],
+         "data": {"year": 1}},
+    ])
+    monkeypatch.setattr(server.random, "choice", lambda choices: choices[0])
+    opts = {"library_id": "home", "mode": "memory", "orientation": "splitview"}
+    result = server.fetch(opts, {}, ctx={"cell_w": 800, "cell_h": 480})
+    assert result["pair_mate_url"].endswith("/mate?w=400&h=480")
+    assert result["pair_mate_full_url"].endswith("/mate?w=800&h=480")
+
+
+def test_memory_heic_can_use_preview_without_local_decoder(server, monkeypatch):
+    monkeypatch.setattr(server, "_HEIF_AVAILABLE", False)
+    monkeypatch.setattr(server, "fetch_json", lambda *a, **kw: [
+        {"assets": [{**TALL, "originalMimeType": "image/heic", "exifInfo": {}}]},
+    ])
+    result = server.fetch({"library_id": "home", "mode": "memory"}, {}, ctx={})
+    assert result["image_url"].endswith("/tall")
+    assert "error" not in result

@@ -554,9 +554,14 @@ def _pick_asset_memory(
             else None
         )
         if isinstance(assets, list):
-            for asset in assets:
-                if isinstance(asset, dict) and isinstance(asset.get("id"), str):
-                    flat.append({"asset": asset, "memory_year": year_offset})
+            photos = [
+                asset for asset in assets
+                if isinstance(asset, dict) and isinstance(asset.get("id"), str)
+            ]
+            flat.extend(
+                {"asset": asset, "memory_year": year_offset, "candidates": photos}
+                for asset in photos
+            )
     if not flat:
         return None
     flat = _prefer_shape(flat, shapes, lambda item: _asset_shape(item["asset"]))
@@ -571,12 +576,16 @@ def _pick_asset_memory(
     place_from = asset
     if _location_of(asset) is None and not isinstance(asset.get("exifInfo"), dict):
         place_from = _detail_asset(base, key, asset["id"]) or asset
-    return _render_pick(
+    pick = _render_pick(
         {**asset, "exifInfo": place_from.get("exifInfo")},
-        [item["asset"] for item in flat],
+        chosen["candidates"],
         memory_year=chosen.get("memory_year"),
         shape=_asset_shape(asset) or _asset_shape(place_from),
     )
+    # Memory assets have always used Immich's preview cascade on hosts
+    # without a HEIF decoder. Keep the primary eligible for that preview.
+    pick.pop("mime")
+    return pick
 
 
 # Immich reverse-geocodes to English country names; ``{cc}`` in a caption
@@ -1924,6 +1933,7 @@ def fetch(
                 "pair_layout": layout,
                 "pair_primary_url": _image_url(library_id, asset["asset_id"], pane, full),
                 "pair_mate_url": _image_url(library_id, mate_id, pane, full),
+                "pair_mate_full_url": _image_url(library_id, mate_id, _size(ctx, "cell"), full),
             }
     return {
         "library_name": library.get("name") or library_id,
