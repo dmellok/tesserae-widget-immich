@@ -551,7 +551,6 @@ def test_split_memory_can_pair_within_one_memory(server, monkeypatch):
     opts = {"library_id": "home", "mode": "memory", "orientation": "splitview"}
     result = server.fetch(opts, {}, ctx={"cell_w": 800, "cell_h": 480})
     assert result["pair_mate_url"].endswith("/mate?w=400&h=480")
-    assert result["pair_mate_full_url"].endswith("/mate?w=800&h=480")
 
 
 def test_memory_heic_can_use_preview_without_local_decoder(server, monkeypatch):

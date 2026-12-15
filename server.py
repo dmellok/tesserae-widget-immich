@@ -1933,7 +1933,6 @@ def fetch(
                 "pair_layout": layout,
                 "pair_primary_url": _image_url(library_id, asset["asset_id"], pane, full),
                 "pair_mate_url": _image_url(library_id, mate_id, pane, full),
-                "pair_mate_full_url": _image_url(library_id, mate_id, _size(ctx, "cell"), full),
             }
     return {
         "library_name": library.get("name") or library_id,
