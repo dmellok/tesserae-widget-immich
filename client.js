@@ -132,21 +132,23 @@ export default function render(shadow, ctx) {
     </div>`;
 
   if (paired) {
-    const [primary, mate] = shadow.querySelectorAll(".pi-tile");
+    const tiles = shadow.querySelector(".pi-tiles");
+    const primary = tiles.firstElementChild;
     const captionElement = shadow.querySelector(".pi-caption");
-    const onError = (failed, survivor) => {
+    for (const failed of [...tiles.children]) {
       const photo = failed.querySelector(".pi-photo");
-      const showSingle = () => {
-        if (!shadow.contains(failed) || !shadow.contains(survivor)) return;
+      const removeFailed = () => {
+        if (!shadow.contains(failed)) return;
         // Let the other pane expand with its current image. A replacement
         // request could still be loading when Tesserae captures the frame.
         failed.remove();
         if (failed === primary) captionElement?.remove();
+        if (!tiles.childElementCount) {
+          tiles.outerHTML = '<div class="bleed-empty">No photo to display.</div>';
+        }
       };
-      photo.addEventListener("error", showSingle, { once: true });
-      if (photo.complete && !photo.naturalWidth) showSingle();
-    };
-    onError(primary, mate);
-    onError(mate, primary);
+      photo.addEventListener("error", removeFailed, { once: true });
+      if (photo.complete && !photo.naturalWidth) removeFailed();
+    }
   }
 }
