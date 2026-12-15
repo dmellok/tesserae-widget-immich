@@ -555,9 +555,13 @@ def test_split_memory_can_pair_within_one_memory(server, monkeypatch):
 
 def test_memory_heic_can_use_preview_without_local_decoder(server, monkeypatch):
     monkeypatch.setattr(server, "_HEIF_AVAILABLE", False)
+    photo = {**TALL, "originalMimeType": "image/heic", "exifInfo": {}}
     monkeypatch.setattr(server, "fetch_json", lambda *a, **kw: [
-        {"assets": [{**TALL, "originalMimeType": "image/heic", "exifInfo": {}}]},
+        {"assets": [photo, {**photo, "id": "mate"}]},
     ])
-    result = server.fetch({"library_id": "home", "mode": "memory"}, {}, ctx={})
-    assert result["image_url"].endswith("/tall")
+    monkeypatch.setattr(server.random, "choice", lambda choices: choices[0])
+    opts = {"library_id": "home", "mode": "memory", "orientation": "splitview"}
+    result = server.fetch(opts, {}, ctx={"cell_w": 800, "cell_h": 480})
+    assert result["image_url"].endswith("/tall?w=800&h=480")
     assert "error" not in result
+    assert result["pair_mate_url"].endswith("/mate?w=400&h=480")

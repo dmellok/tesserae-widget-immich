@@ -448,6 +448,8 @@ def _split_pair(asset: dict[str, Any], size: tuple[int, int]) -> tuple[str, str]
         return None
 
     def mate_from(candidates: list[dict[str, Any]]) -> str | None:
+        # The proxy may serve a JPEG preview even when the original
+        # format is unavailable to the local decoder.
         mates = {
             candidate_id
             for candidate in candidates
@@ -458,11 +460,6 @@ def _split_pair(asset: dict[str, Any], size: tuple[int, int]) -> tuple[str, str]
             and str(candidate.get("type") or "IMAGE").upper() == "IMAGE"
             and not candidate.get("isTrashed")
             and _asset_shape(candidate) == photo_shape
-            and (
-                _HEIF_AVAILABLE
-                or not candidate.get("originalMimeType")
-                or _is_browser_friendly(candidate["originalMimeType"])
-            )
         }
         return random.choice(sorted(mates)) if mates else None  # noqa: S311
 
