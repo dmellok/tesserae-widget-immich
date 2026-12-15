@@ -16,6 +16,7 @@ function objectFitFor(scale) {
     case "fill": return "cover";
     case "center": return "none";
     case "stretch": return "fill";
+    case "blurred":
     case "fit":
     default: return "contain";
   }
@@ -70,7 +71,9 @@ export default function render(shadow, ctx) {
     return;
   }
 
-  const fit = objectFitFor(data.scale || opts.scale || "fit");
+  const scale = data.scale || opts.scale || "fit";
+  const fit = objectFitFor(scale);
+  const src = escapeHtml(data.image_url);
   const showCaption = data.show_caption !== false && opts.show_caption !== false;
   const caption = showCaption ? captionFor(data) : "";
 
@@ -81,6 +84,16 @@ export default function render(shadow, ctx) {
   shadow.innerHTML = `
     ${css}
     <style>
+      .pi-frame { position: relative; overflow: hidden; }
+      .pi-backdrop {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        filter: blur(18px);
+        transform: scale(1.1);
+      }
       .pi-caption {
         position: absolute;
         left: 0;
@@ -95,9 +108,10 @@ export default function render(shadow, ctx) {
         text-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
       }
     </style>
-    <div class="w is-bleed" data-widget="picture_immich">
-      <img src="${escapeHtml(data.image_url)}" alt="" loading="eager"
-           style="width:100%;height:100%;display:block;object-fit:${fit};object-position:center;">
+    <div class="w is-bleed pi-frame" data-widget="picture_immich">
+      ${scale === "blurred" ? `<img class="pi-backdrop" src="${src}" alt="" aria-hidden="true">` : ""}
+      <img src="${src}" alt="" loading="eager"
+           style="position:relative;width:100%;height:100%;display:block;object-fit:${fit};object-position:center;">
       ${caption ? `<div class="pi-caption">${escapeHtml(caption)}</div>` : ""}
     </div>`;
 }

@@ -177,6 +177,9 @@ unknown `{word}` is printed as it is.
 
 ## Photo size
 
+Set **Scale** to **Fit with blurred background** to show the whole photo
+over a blurred copy that fills the available space.
+
 Each photo is sized to the cell it is drawn in, so a 4K screen gets a 4K photo
 and an 800 x 480 e-paper tag about 800 px, never the full original. Immich's
 preview (1440 px on the short edge by default) is used when it covers the cell;

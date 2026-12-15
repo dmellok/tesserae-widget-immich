@@ -126,6 +126,10 @@
         {
           "value": "center",
           "label": "Center (no scaling)"
+        },
+        {
+          "value": "blurred",
+          "label": "Fit with blurred background"
         }
       ]
     },
