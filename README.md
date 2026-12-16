@@ -81,6 +81,10 @@ single. The second photo comes from the same memory, library, album or tag
 selection as the first. The search is bounded, so a cell can stay single even
 when there are more matching photos elsewhere in a large collection.
 
+Under **More options**, set **Gap between pair** from 0 to 100 pixels
+(default 2) and **Divider colour** to Background, White or Black.
+Set the gap to 0 to make the two panes touch.
+
 The shape comes from Immich's photo size (an album's timeline `ratio`, so no
 extra calls). Lineups lists, for each frame, only the photos that frame is
 shown, and counts them the same way.

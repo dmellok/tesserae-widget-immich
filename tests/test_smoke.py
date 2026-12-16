@@ -36,6 +36,8 @@ def test_plugin_manifest_declares_expected_cell_options() -> None:
         "tag_id",
         "match",
         "orientation",
+        "pair_gap",
+        "pair_divider",
         "scale",
         "resolution",
         "show_caption",
