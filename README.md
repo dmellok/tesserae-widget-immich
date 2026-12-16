@@ -83,7 +83,8 @@ when there are more matching photos elsewhere in a large collection.
 
 Under **More options**, set **Gap between pair** from 0 to 100 pixels
 (default 2) and **Divider colour** to Background, White or Black.
-Set the gap to 0 to make the two panes touch.
+Set the gap to 0 to make the two panes touch. On small cells the gap can
+take up at most half the width or height along the split.
 
 The shape comes from Immich's photo size (an album's timeline `ratio`, so no
 extra calls). Lineups lists, for each frame, only the photos that frame is

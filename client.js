@@ -99,7 +99,20 @@ export default function render(shadow, ctx) {
     <style>
       .pi-frame { overflow: hidden; }
       .pi-tiles { position: absolute; inset: 0; display: flex; flex-direction: ${layout}; }
-      .pi-tiles:has(.pi-tile + .pi-tile) { gap: ${gap}px; background: ${divider}; }
+      .pi-tiles:has(.pi-tile + .pi-tile) {
+        --pair-gap: min(${gap}px, 50%);
+        gap: var(--pair-gap);
+      }
+      .pi-tiles:has(.pi-tile + .pi-tile)::after {
+        content: "";
+        position: absolute;
+        inset: 0;
+        margin: auto;
+        width: ${layout === "row" ? "var(--pair-gap)" : "100%"};
+        height: ${layout === "column" ? "var(--pair-gap)" : "100%"};
+        background: ${divider};
+        pointer-events: none;
+      }
       .pi-tile { position: relative; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
       .pi-photo {
         position: relative;
