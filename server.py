@@ -33,13 +33,16 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import random
 import re
 import secrets
 import time
 import urllib.parse
 import warnings
+from collections.abc import Callable
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -347,6 +350,7 @@ def _list_tags(library: dict[str, Any]) -> tuple[list[dict[str, Any]], str | Non
 SQUARE_TOLERANCE = 0.05  # width / height this close to 1 counts as square
 SEARCH_BATCH = 20  # random photos Immich is asked for at a time
 STRICT_SEARCH_TRIES = 4  # batches searched for a fixed shape before giving up
+SPLIT_RETRY_TIMEOUT_S = 2  # per call when looking for an optional second image
 STRICT_BUCKET_TRIES = 6  # album time buckets read for a fixed shape
 
 
@@ -398,20 +402,74 @@ def _wanted_shapes(options: dict[str, Any], ctx: dict[str, Any]) -> frozenset[st
     elif orientation != "frame":
         return None
 
-    def size(wk: str, hk: str) -> tuple[int, int]:
-        try:
-            return int(ctx.get(wk) or 0), int(ctx.get(hk) or 0)
-        except (TypeError, ValueError):
-            return 0, 0
-
-    # The cell's size on this frame, else the panel's; unknown or square
-    # means there is no shape to match.
-    w, h = size("cell_w", "cell_h")
-    if w <= 0 or h <= 0:
-        w, h = size("panel_w", "panel_h")
+    w, h = _frame_size(ctx)
     if w <= 0 or h <= 0 or w == h:
         return None
     return frozenset({"landscape" if w > h else "portrait", "square"})
+
+
+def _size(ctx: dict[str, Any], prefix: str) -> tuple[int, int]:
+    try:
+        return int(ctx.get(f"{prefix}_w") or 0), int(ctx.get(f"{prefix}_h") or 0)
+    except (TypeError, ValueError):
+        return 0, 0
+
+
+def _frame_size(ctx: dict[str, Any]) -> tuple[int, int]:
+    w, h = _size(ctx, "cell")
+    return (w, h) if w > 0 and h > 0 else _size(ctx, "panel")
+
+
+def _render_pick(
+    asset: dict[str, Any],
+    candidates: list[dict[str, Any]],
+    *,
+    memory_year: int | None = None,
+    shape: str | None = None,
+    retry: Callable[[], list[dict[str, Any]] | None] | None = None,
+) -> dict[str, Any]:
+    return {
+        "asset_id": asset.get("id"),
+        "taken_at": asset.get("localDateTime") or asset.get("fileCreatedAt"),
+        "memory_year": memory_year,
+        "mime": asset.get("originalMimeType"),
+        "location": _location_of(asset),
+        "place": _place_of(asset),
+        "shape": (shape or _asset_shape(asset)) if str(asset.get("type") or "IMAGE").upper() == "IMAGE"
+        and not asset.get("isTrashed") else None,
+        "candidates": candidates,
+        "retry": retry,
+    }
+
+
+def _split_pair(asset: dict[str, Any], size: tuple[int, int]) -> tuple[str, str] | None:
+    frame_shape = _shape_of(*size)
+    photo_shape = asset.get("shape")
+    if (frame_shape, photo_shape) not in (("landscape", "portrait"), ("portrait", "landscape")):
+        return None
+
+    def mate_from(candidates: list[dict[str, Any]]) -> str | None:
+        # The proxy may serve a JPEG preview even when the original
+        # format is unavailable to the local decoder.
+        mates = {
+            candidate_id
+            for candidate in candidates
+            if isinstance(candidate, dict)
+            and isinstance(candidate_id := candidate.get("id"), str)
+            and _ASSET_ID_RE.fullmatch(candidate_id)
+            and candidate_id != asset["asset_id"]
+            and str(candidate.get("type") or "IMAGE").upper() == "IMAGE"
+            and not candidate.get("isTrashed")
+            and _asset_shape(candidate) == photo_shape
+        }
+        return random.choice(sorted(mates)) if mates else None
+
+    mate = mate_from(asset.get("candidates") or [])
+    if mate is None and (retry := asset.get("retry")):
+        mate = mate_from(retry() or [])
+    if mate is None:
+        return None
+    return ("row" if frame_shape == "landscape" else "column"), mate
 
 
 def _prefer_shape(
@@ -494,9 +552,14 @@ def _pick_asset_memory(
             else None
         )
         if isinstance(assets, list):
-            for asset in assets:
-                if isinstance(asset, dict) and isinstance(asset.get("id"), str):
-                    flat.append({"asset": asset, "memory_year": year_offset})
+            photos = [
+                asset for asset in assets
+                if isinstance(asset, dict) and isinstance(asset.get("id"), str)
+            ]
+            flat.extend(
+                {"asset": asset, "memory_year": year_offset, "candidates": photos}
+                for asset in photos
+            )
     if not flat:
         return None
     flat = _prefer_shape(flat, shapes, lambda item: _asset_shape(item["asset"]))
@@ -511,13 +574,16 @@ def _pick_asset_memory(
     place_from = asset
     if _location_of(asset) is None and not isinstance(asset.get("exifInfo"), dict):
         place_from = _detail_asset(base, key, asset["id"]) or asset
-    return {
-        "asset_id": asset["id"],
-        "taken_at": asset.get("localDateTime") or asset.get("fileCreatedAt"),
-        "memory_year": chosen.get("memory_year"),
-        "location": _location_of(place_from),
-        "place": _place_of(place_from),
-    }
+    pick = _render_pick(
+        {**asset, "exifInfo": place_from.get("exifInfo")},
+        chosen["candidates"],
+        memory_year=chosen.get("memory_year"),
+        shape=_asset_shape(asset) or _asset_shape(place_from),
+    )
+    # Memory assets have always used Immich's preview cascade on hosts
+    # without a HEIF decoder. Keep the primary eligible for that preview.
+    pick.pop("mime")
+    return pick
 
 
 # Immich reverse-geocodes to English country names; ``{cc}`` in a caption
@@ -690,6 +756,8 @@ def _fetch_random_assets(
     key: str,
     album_id: str | list[str] | None = None,
     tag_id: str | list[str] | None = None,
+    *,
+    timeout: float = HTTP_TIMEOUT_S,
 ) -> list[dict[str, Any]] | None:
     """Fetch a batch of random assets, tolerant of the Immich API changes.
 
@@ -735,7 +803,7 @@ def _fetch_random_assets(
     if album_ids or tag_ids:
         body["type"] = "IMAGE"
     try:
-        payload = _post_json(f"{base}/api/search/random", headers, body, HTTP_TIMEOUT_S)
+        payload = _post_json(f"{base}/api/search/random", headers, body, timeout)
         if isinstance(payload, list):
             return payload
     except Exception as exc:
@@ -750,14 +818,14 @@ def _fetch_random_assets(
             payload = fetch_json(
                 f"{base}/api/albums/{urllib.parse.quote(album_ids[0])}",
                 headers=headers,
-                timeout=HTTP_TIMEOUT_S,
+                timeout=timeout,
             )
             assets = payload.get("assets") if isinstance(payload, dict) else None
             return assets if isinstance(assets, list) else None
         payload = fetch_json(
             f"{base}/api/assets/random?count=20",
             headers=headers,
-            timeout=HTTP_TIMEOUT_S,
+            timeout=timeout,
         )
     except Exception as exc:
         logger.info("picture_immich: random fetch failed: %s", exc)
@@ -776,26 +844,10 @@ def _pick_asset_random(
     if not (base and key):
         return None
     candidates = _shaped_search(base, key, shapes=shapes)
-    if not candidates:
-        return None
-    # When HEIF is available, every format is fair game; when it
-    # isn't, fall back to JPEG / PNG / WebP / GIF or surface a
-    # friendlier error rather than paint a blank.
-    if _HEIF_AVAILABLE:
-        asset = candidates[0]
-    else:
-        preferred = [
-            a for a in candidates if _is_browser_friendly(a.get("originalMimeType"))
-        ]
-        asset = preferred[0] if preferred else candidates[0]
-    return {
-        "asset_id": asset.get("id"),
-        "taken_at": asset.get("localDateTime") or asset.get("fileCreatedAt"),
-        "memory_year": None,
-        "mime": asset.get("originalMimeType"),
-        "location": _location_of(asset),
-        "place": _place_of(asset),
-    }
+    return _picked(
+        candidates or [], ordered=True,
+        retry=partial(_fetch_random_assets, base, key, timeout=SPLIT_RETRY_TIMEOUT_S),
+    )
 
 
 # Time buckets tried per render before falling back, for an album whose
@@ -803,10 +855,29 @@ def _pick_asset_random(
 _ALBUM_BUCKET_TRIES = 3
 
 
-def _album_image_ids(
+def _album_bucket_images(
+    base: str, headers: dict[str, str], album_id: str, time_bucket: str, timeout: float
+) -> list[dict[str, Any]]:
+    query = urllib.parse.urlencode({"albumId": album_id, "timeBucket": time_bucket})
+    cols = fetch_json(f"{base}/api/timeline/bucket?{query}", headers=headers, timeout=timeout)
+    if not isinstance(cols, dict) or not isinstance(cols.get("id"), list):
+        return []
+    n = len(cols["id"])
+    return [
+        {"id": asset_id, "width": ratio, "height": 1}
+        for asset_id, image, gone, ratio in zip(
+            cols["id"], cols.get("isImage") or [True] * n,
+            cols.get("isTrashed") or [False] * n, cols.get("ratio") or [None] * n,
+            strict=False,
+        )
+        if isinstance(asset_id, str) and image and not gone
+    ]
+
+
+def _album_image_pool(
     base: str, key: str, album_id: str, shapes: frozenset[str] | None = None
-) -> list[str] | None:
-    """Image ids from one time bucket of the album, whoever owns them.
+) -> tuple[list[dict[str, Any]], list[tuple[str, int]]] | None:
+    """Images from one album bucket and the remaining weighted buckets.
 
     ``POST /api/search/random`` with ``albumIds`` only returns assets owned
     by the API key's user, so on an album shared with someone else their
@@ -833,7 +904,8 @@ def _album_image_ids(
     strict = isinstance(shapes, StrictShapes)
     headers = _api_headers(key)
     quoted = urllib.parse.quote(album_id, safe="")
-    unshaped: list[str] = []
+    unshaped: list[dict[str, Any]] = []
+    pool: list[tuple[str, int]] = []
     unsized = False  # some image came without a ratio (an older server)
     try:
         buckets = fetch_json(
@@ -843,7 +915,6 @@ def _album_image_ids(
         )
         if not isinstance(buckets, list):
             return None
-        pool: list[tuple[str, int]] = []
         for bucket in buckets:
             time_bucket = bucket.get("timeBucket") if isinstance(bucket, dict) else None
             if not isinstance(time_bucket, str):
@@ -859,45 +930,21 @@ def _album_image_ids(
             weights = [weight for _, weight in pool]
             index = random.choices(range(len(pool)), weights=weights)[0]  # noqa: S311
             time_bucket, _weight = pool.pop(index)
-            query = urllib.parse.urlencode({"albumId": album_id, "timeBucket": time_bucket})
-            cols = fetch_json(
-                f"{base}/api/timeline/bucket?{query}",
-                headers=headers,
-                timeout=HTTP_TIMEOUT_S,
-            )
-            if not isinstance(cols, dict) or not isinstance(cols.get("id"), list):
-                continue
-            n = len(cols["id"])
-            is_image = cols.get("isImage") or [True] * n
-            trashed = cols.get("isTrashed") or [False] * n
-            ratios = cols.get("ratio") or [None] * n
-            images = [
-                (asset_id, ratio)
-                for asset_id, image, gone, ratio in zip(
-                    cols["id"], is_image, trashed, ratios, strict=False
-                )
-                if isinstance(asset_id, str) and image and not gone
-            ]
+            images = _album_bucket_images(base, headers, album_id, time_bucket, HTTP_TIMEOUT_S)
             if shapes and images:
-                unshaped = unshaped or [asset_id for asset_id, _ in images]
-                unsized = unsized or any(
-                    not isinstance(ratio, (int, float)) for _, ratio in images
-                )
-                images = [
-                    (asset_id, ratio)
-                    for asset_id, ratio in images
-                    if isinstance(ratio, (int, float)) and _shape_of(ratio, 1) in shapes
-                ]
+                unshaped = unshaped or images
+                unsized = unsized or any(_asset_shape(image) is None for image in images)
+                images = [image for image in images if _asset_shape(image) in shapes]
             if images:
-                return [asset_id for asset_id, _ in images]
+                return images, pool
     except Exception as exc:
         logger.info("picture_immich: album timeline failed for %s: %s", album_id, exc)
-        return None if strict else (unshaped or None)
+        return (unshaped, pool) if unshaped and not strict else None
     if strict:
         if unshaped and not pool and not unsized:
             raise NoShapeMatchError
-        return []
-    return unshaped
+        return [], pool
+    return unshaped, pool
 
 
 def _pick_asset_album_timeline(
@@ -906,13 +953,15 @@ def _pick_asset_album_timeline(
     """Random album asset from the timeline listing, with its detail
     (``GET /api/assets/{id}``) for the date, MIME type and place. Without
     pillow-heif, tries a few candidates for a browser-friendly one."""
-    ids = _album_image_ids(base, key, album_id, shapes)
-    if not ids:
+    images, remaining = _album_image_pool(base, key, album_id, shapes) or ([], [])
+    if not images:
         return None
-    random.shuffle(ids)  # noqa: S311  (display-only)
+    random.shuffle(images)  # noqa: S311  (display-only)
     chosen: dict[str, Any] | None = None
     fallback: dict[str, Any] | None = None
-    for asset_id in ids[:5]:
+    by_id = {image["id"]: image for image in images}
+    for image in images[:5]:
+        asset_id = image["id"]
         try:
             asset = fetch_json(
                 f"{base}/api/assets/{urllib.parse.quote(asset_id, safe='')}",
@@ -931,14 +980,21 @@ def _pick_asset_album_timeline(
     chosen = chosen or fallback
     if chosen is None:
         return None
-    return {
-        "asset_id": chosen.get("id"),
-        "taken_at": chosen.get("localDateTime") or chosen.get("fileCreatedAt"),
-        "memory_year": None,
-        "mime": chosen.get("originalMimeType"),
-        "location": _location_of(chosen),
-        "place": _place_of(chosen),
-    }
+
+    def another_bucket() -> list[dict[str, Any]]:
+        index = random.choices(range(len(remaining)), weights=[w for _, w in remaining])[0]
+        try:
+            return _album_bucket_images(
+                base, _api_headers(key), album_id, remaining[index][0], SPLIT_RETRY_TIMEOUT_S
+            )
+        except Exception:
+            # A failed optional read must leave the primary photo usable.
+            return []
+
+    return _render_pick(
+        chosen, images, shape=_asset_shape(by_id.get(chosen["id"], {})),
+        retry=another_bucket if remaining else None,
+    )
 
 
 def _pick_asset_album(
@@ -951,25 +1007,10 @@ def _pick_asset_album(
     picked = _pick_asset_album_timeline(base, key, album_id, shapes)
     if picked is not None:
         return picked
-    pool = _shaped_search(base, key, album_id, shapes=shapes)
-    if not pool:
-        return None
-    random.shuffle(pool)  # noqa: S311  (display-only)
-    if _HEIF_AVAILABLE:
-        chosen = pool[0]
-    else:
-        chosen = next(
-            (a for a in pool if _is_browser_friendly(a.get("originalMimeType"))),
-            pool[0],
-        )
-    return {
-        "asset_id": chosen.get("id"),
-        "taken_at": chosen.get("localDateTime") or chosen.get("fileCreatedAt"),
-        "memory_year": None,
-        "mime": chosen.get("originalMimeType"),
-        "location": _location_of(chosen),
-        "place": _place_of(chosen),
-    }
+    return _picked(
+        _shaped_search(base, key, album_id, shapes=shapes) or [],
+        retry=partial(_fetch_random_assets, base, key, album_id, timeout=SPLIT_RETRY_TIMEOUT_S),
+    )
 
 
 def _pick_asset_tag(
@@ -979,7 +1020,10 @@ def _pick_asset_tag(
     key = _unwrap_token(library.get("api_key_secret", ""))
     if not (base and key and tag_id):
         return None
-    return _picked(_shaped_search(base, key, tag_id=tag_id, shapes=shapes) or [], shapes)
+    return _picked(
+        _shaped_search(base, key, tag_id=tag_id, shapes=shapes) or [],
+        retry=partial(_fetch_random_assets, base, key, tag_id=tag_id, timeout=SPLIT_RETRY_TIMEOUT_S),
+    )
 
 
 # ----- Albums and tags ------------------------------------------------
@@ -1031,32 +1075,23 @@ def _selection(options: dict[str, Any]) -> tuple[list[str], list[str], str]:
 
 
 def _picked(
-    pool: list[dict[str, Any]], shapes: frozenset[str] | None = None
+    pool: list[dict[str, Any]], *,
+    ordered: bool = False,
+    retry: Callable[[], list[dict[str, Any]] | None] | None = None,
 ) -> dict[str, Any] | None:
-    """One random asset from a search result, preferring the wanted shapes,
-    then a format Pillow can draw when there is no HEIF decoder, in the
-    shape ``fetch`` uses."""
-    pool = [a for a in pool if isinstance(a, dict) and a.get("id")]
+    """Pick from the filtered search results, preferring a browser-friendly
+    format when there is no HEIF decoder."""
     if not pool:
         return None
-    pool = _prefer_shape(pool, shapes)
-    if not pool:
-        return None
-    random.shuffle(pool)  # noqa: S311  (display-only)
+    if not ordered:
+        random.shuffle(pool)  # noqa: S311  (display-only)
     chosen = pool[0]
     if not _HEIF_AVAILABLE:
         chosen = next(
             (a for a in pool if _is_browser_friendly(a.get("originalMimeType"))),
             pool[0],
         )
-    return {
-        "asset_id": chosen.get("id"),
-        "taken_at": chosen.get("localDateTime") or chosen.get("fileCreatedAt"),
-        "memory_year": None,
-        "mime": chosen.get("originalMimeType"),
-        "location": _location_of(chosen),
-        "place": _place_of(chosen),
-    }
+    return _render_pick(chosen, pool, retry=retry if len(pool) >= SEARCH_BATCH else None)
 
 
 def _count_cached(cache_key: tuple[str, str, str]) -> tuple[bool, Any]:
@@ -1218,7 +1253,10 @@ def _pick_asset_every(
     payload = _shaped_search(base, key, album_ids, tag_ids, shapes)
     if payload is None:
         raise SearchFailedError("search/random failed")
-    return _picked(payload, shapes)
+    return _picked(
+        payload,
+        retry=partial(_fetch_random_assets, base, key, album_ids, tag_ids, timeout=SPLIT_RETRY_TIMEOUT_S),
+    )
 
 
 def _pick_asset_collection(
@@ -1798,6 +1836,7 @@ def fetch(
     pinned = str(options.get(PIN_OPTION) or "").strip()
     if pinned:
         asset = _pinned_asset(library, pinned)
+    is_pinned = asset is not None
     try:
         if asset is not None:
             pass  # pinned: nothing to pick
@@ -1873,11 +1912,29 @@ def fetch(
         if caption_format
         else None
     )
-    safe_asset = urllib.parse.quote(asset["asset_id"], safe="")
-    safe_library = urllib.parse.quote(library_id, safe="")
-    size_query = _cell_size_query(ctx)
-    if options.get("resolution") == "full":
-        size_query += "&full=1" if size_query else "?full=1"
+    full = options.get("resolution") == "full"
+    pair = {}
+    if not is_pinned and str(options.get("orientation") or "").strip().lower() == "splitview":
+        size = _frame_size(ctx)
+        split = _split_pair(asset, size)
+        if split:
+            layout, mate_id = split
+            value = options.get("pair_gap")
+            try:
+                gap = min(100, max(0, float(2 if value is None else value)))
+            except (TypeError, ValueError, OverflowError):
+                gap = 0
+            w, h = size
+            axis = w if layout == "row" else h
+            # Match the rendered gap cap and round up for fractional panes.
+            pane_edge = math.ceil((axis - min(gap, axis / 2)) / 2)
+            pane = (pane_edge, h) if layout == "row" else (w, pane_edge)
+            pair = {
+                "pair_layout": layout,
+                "pair_gap": gap,
+                "pair_primary_url": _image_url(library_id, asset["asset_id"], pane, full),
+                "pair_mate_url": _image_url(library_id, mate_id, pane, full),
+            }
     return {
         "library_name": library.get("name") or library_id,
         "asset_id": asset["asset_id"],
@@ -1885,10 +1942,11 @@ def fetch(
         "memory_year": asset.get("memory_year"),
         "location": asset.get("location"),
         "caption": caption,
-        "image_url": f"/plugins/picture_immich/image/{safe_library}/{safe_asset}{size_query}",
+        "image_url": _image_url(library_id, asset["asset_id"], _size(ctx, "cell"), full),
         "scale": options.get("scale") or "fit",
         "show_caption": bool(options.get("show_caption", True)),
         "mode": mode,
+        **pair,
     }
 
 
@@ -2131,16 +2189,15 @@ def blueprint() -> Blueprint:
 # ----- proxy helpers --------------------------------------------------
 
 
-def _cell_size_query(ctx: dict[str, Any] | None) -> str:
-    """``?w=&h=`` for the cell being drawn, or "" when the host didn't say."""
-    try:
-        w = int((ctx or {}).get("cell_w") or 0)
-        h = int((ctx or {}).get("cell_h") or 0)
-    except (TypeError, ValueError):
-        return ""
-    if w <= 0 or h <= 0:
-        return ""
-    return f"?w={w}&h={h}"
+def _image_url(library_id: str, asset_id: str, size: tuple[int, int], full: bool) -> str:
+    safe_library = urllib.parse.quote(library_id, safe="")
+    safe_asset = urllib.parse.quote(asset_id, safe="")
+    w, h = size
+    query = {"w": w, "h": h} if w > 0 and h > 0 else {}
+    if full:
+        query["full"] = 1
+    suffix = f"?{urllib.parse.urlencode(query)}" if query else ""
+    return f"/plugins/picture_immich/image/{safe_library}/{safe_asset}{suffix}"
 
 
 def _target_size(raw_w: str | None, raw_h: str | None) -> tuple[int, int] | None:

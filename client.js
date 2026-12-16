@@ -16,10 +16,17 @@ function objectFitFor(scale) {
     case "fill": return "cover";
     case "center": return "none";
     case "stretch": return "fill";
+    case "blurred":
     case "fit":
     default: return "contain";
   }
 }
+
+const DIVIDER_COLOURS = new Map([
+  ["background", "var(--surface-sunken)"],
+  ["white", "#fff"],
+  ["black", "#000"],
+]);
 
 function captionFor(data) {
   // A caption_format cell option is filled in on the server.
@@ -70,17 +77,59 @@ export default function render(shadow, ctx) {
     return;
   }
 
-  const fit = objectFitFor(data.scale || opts.scale || "fit");
+  const scale = data.scale || opts.scale || "fit";
+  const fit = objectFitFor(scale);
+  const paired = ["row", "column"].includes(data.pair_layout)
+    && data.pair_primary_url && data.pair_mate_url;
+  const layout = paired && data.pair_layout === "column" ? "column" : "row";
+  const gap = Math.min(100, Math.max(0, Number(data.pair_gap ?? opts.pair_gap ?? 2) || 0));
+  const divider = DIVIDER_COLOURS.get(opts.pair_divider) ?? DIVIDER_COLOURS.get("background");
   const showCaption = data.show_caption !== false && opts.show_caption !== false;
   const caption = showCaption ? captionFor(data) : "";
+  const tile = (url) => {
+    const src = escapeHtml(url);
+    return `<div class="pi-tile">
+      ${scale === "blurred" ? `<img class="pi-backdrop" src="${src}" alt="" aria-hidden="true">` : ""}
+      <img class="pi-photo" src="${src}" alt="" loading="eager">
+    </div>`;
+  };
 
-  // ``object-fit`` lives on the inline ``style`` attribute on
-  // ``<img>`` so it outranks ``spectra-widgets.css`` ``.w.is-bleed
-  // > img``, which otherwise hardcodes ``cover`` and ignores the
-  // cell's scale option.
   shadow.innerHTML = `
     ${css}
     <style>
+      .pi-frame { overflow: hidden; }
+      .pi-tiles { position: absolute; inset: 0; display: flex; flex-direction: ${layout}; }
+      .pi-tiles:has(.pi-tile + .pi-tile) {
+        --pair-gap: min(calc(${gap}px / var(--c-zoom, 1)), 50%);
+        gap: var(--pair-gap);
+      }
+      .pi-tiles:has(.pi-tile + .pi-tile)::after {
+        content: "";
+        position: absolute;
+        inset: 0;
+        margin: auto;
+        width: ${layout === "row" ? "var(--pair-gap)" : "100%"};
+        height: ${layout === "column" ? "var(--pair-gap)" : "100%"};
+        background: ${divider};
+        pointer-events: none;
+      }
+      .pi-tile { position: relative; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
+      .pi-photo {
+        position: relative;
+        width: 100%;
+        height: 100%;
+        display: block;
+        object-fit: ${fit};
+      }
+      .pi-backdrop {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        filter: blur(18px);
+        transform: scale(1.1);
+      }
       .pi-caption {
         position: absolute;
         left: 0;
@@ -95,9 +144,32 @@ export default function render(shadow, ctx) {
         text-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
       }
     </style>
-    <div class="w is-bleed" data-widget="picture_immich">
-      <img src="${escapeHtml(data.image_url)}" alt="" loading="eager"
-           style="width:100%;height:100%;display:block;object-fit:${fit};object-position:center;">
+    <div class="w is-bleed pi-frame" data-widget="picture_immich">
+      <div class="pi-tiles">
+        ${tile(paired ? data.pair_primary_url : data.image_url)}
+        ${paired ? tile(data.pair_mate_url) : ""}
+      </div>
       ${caption ? `<div class="pi-caption">${escapeHtml(caption)}</div>` : ""}
     </div>`;
+
+  if (paired) {
+    const tiles = shadow.querySelector(".pi-tiles");
+    const primary = tiles.firstElementChild;
+    const captionElement = shadow.querySelector(".pi-caption");
+    for (const failed of [...tiles.children]) {
+      const photo = failed.querySelector(".pi-photo");
+      const removeFailed = () => {
+        if (!shadow.contains(failed)) return;
+        // Let the other pane expand with its current image. A replacement
+        // request could still be loading when Tesserae captures the frame.
+        failed.remove();
+        if (failed === primary) captionElement?.remove();
+        if (!tiles.childElementCount) {
+          tiles.outerHTML = '<div class="bleed-empty">No photo to display.</div>';
+        }
+      };
+      photo.addEventListener("error", removeFailed, { once: true });
+      if (photo.complete && !photo.naturalWidth) removeFailed();
+    }
+  }
 }

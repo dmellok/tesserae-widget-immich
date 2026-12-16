@@ -105,9 +105,39 @@
         {
           "value": "square",
           "label": "Square"
+        },
+        {
+          "value": "splitview",
+          "label": "Split view"
         }
       ],
-      "help": "Auto shows photos the shape of this cell on each frame when the dashboard is on both portrait and landscape frames, and any photo otherwise. Match the frame always does this, so a portrait cell on a landscape frame shows portrait photos. Both keep square photos, and show any photo when none found has that shape. Portrait, Landscape and Square show only photos of that shape, and say so when none is found."
+      "help": "Auto matches the cell's shape when the dashboard is on both portrait and landscape frames. Match the frame always tries to match. Both keep squares and fall back to any photo. Portrait, Landscape and Square only show photos of that shape. Split view pairs two portraits in a wide cell or two landscapes in a tall cell when the first photo is the opposite shape and a second is available."
+    },
+    {
+      "name": "pair_gap",
+      "placeholder": "2",
+      "type": "number",
+      "label": "Gap between pair",
+      "default": 2,
+      "advanced": true,
+      "help": "Space between the two photos, in pixels. Set to 0 for no gap.",
+      "min": 0,
+      "max": 100,
+      "show_if": {"orientation": "splitview"}
+    },
+    {
+      "name": "pair_divider",
+      "type": "select",
+      "label": "Divider colour",
+      "default": "background",
+      "advanced": true,
+      "choices": [
+        {"value": "background", "label": "Background"},
+        {"value": "white", "label": "White"},
+        {"value": "black", "label": "Black"}
+      ],
+      "help": "Colour of the gap between the two photos.",
+      "show_if": {"orientation": "splitview"}
     },
     {
       "name": "scale",
@@ -126,6 +156,10 @@
         {
           "value": "center",
           "label": "Center (no scaling)"
+        },
+        {
+          "value": "blurred",
+          "label": "Fit with blurred background"
         }
       ]
     },

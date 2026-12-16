@@ -9,7 +9,7 @@ Immich servers.
   **Widgets → Immich** in the Tesserae admin. Each library is a
   saved URL + API key.
 - Add a cell on a page, pick the widget, pick a library, pick a mode.
-- The cell paints a single photo per render. API keys never leave
+- The cell paints one photo per render by default. API keys never leave
   the server; the panel client only sees a Tesserae-proxied
   preview URL.
 
@@ -73,6 +73,19 @@ even though such photos exist; put them in an album or under a tag and point
 the cell at that. A photo whose size Immich doesn't report is left out of a
 fixed shape.
 
+**Split view** starts with a photo from the selected mode. If a portrait
+was picked for a wide cell, it pairs two different portraits side by side.
+If a landscape was picked for a tall cell, it stacks two different landscapes.
+A square photo, a photo that already suits the cell, or a pinned photo stays
+single. The second photo comes from the same memory, library, album or tag
+selection as the first. The search is bounded, so a cell can stay single even
+when there are more matching photos elsewhere in a large collection.
+
+Under **More options**, set **Gap between pair** from 0 to 100 pixels
+(default 2) and **Divider colour** to Background, White or Black.
+Set the gap to 0 to make the two panes touch. On small cells the gap can
+take up at most half the width or height along the split.
+
 The shape comes from Immich's photo size (an album's timeline `ratio`, so no
 extra calls). Lineups lists, for each frame, only the photos that frame is
 shown, and counts them the same way.
@@ -100,16 +113,16 @@ once the cell has no list to offer.
 ## Install (when published to the catalog)
 
 Open **Settings → Widgets → Browse** in Tesserae and search for
-*Picture, Immich*. One click installs the widget into your
-`data/plugins/` directory.
+*Picture, Immich*. Install the widget from its catalog entry.
 
 ## Manual install (development)
 
-```sh
-cp -r /path/to/this/repo /path/to/tesserae/data/plugins/picture_immich
-```
-
-Restart Tesserae, then **Widgets → Immich** appears in the admin nav.
+Package the widget files under a top-level `picture_immich` directory in a
+ZIP, then select **Upload widget** under **Settings → Widgets**. Restart
+Tesserae to load its admin and image routes. On hosts that load local
+uploads before catalog widgets, the upload takes precedence over a catalog
+copy with the same ID. Removing the upload and restarting returns to the
+catalog copy if it is installed.
 
 ## Configuration
 
@@ -177,6 +190,9 @@ unknown `{word}` is printed as it is.
 
 ## Photo size
 
+Set **Scale** to **Fit with blurred background** to show the whole photo
+over a blurred copy that fills the available space.
+
 Each photo is sized to the cell it is drawn in, so a 4K screen gets a 4K photo
 and an 800 x 480 e-paper tag about 800 px, never the full original. Immich's
 preview (1440 px on the short edge by default) is used when it covers the cell;
@@ -208,6 +224,31 @@ Generate thumbnails → Missing** in Immich, every asset has a
 `?size=preview` derivative and the widget pulls those instead;
 the local HEIC transcode only runs for the brief window between
 upload and processing.
+
+## Testing
+
+From a Tesserae checkout with its development dependencies installed, run
+the widget suite against the host app. Use Node's module syntax check for
+the browser client.
+
+```sh
+.venv/bin/python -m pytest -q /path/to/tesserae-widget-immich/tests
+node --input-type=module --check < /path/to/tesserae-widget-immich/client.js
+```
+
+To check the rendered result, upload the widget to a test Tesserae instance
+and connect an Immich test album containing at least two photos of each
+orientation. Use photos you can share if you capture screenshots for review.
+
+- In an 800 × 480 cell, draw two portraits from a portrait-only album with
+  **Split view**. In a 480 × 800 cell, use a landscape-only album to verify
+  the stacked layout.
+- Try a zero gap, then a visible gap with both a white and a black divider.
+  Try **Fit with blurred background** and check that the whole foreground
+  photo stays visible in each pane.
+- Use a one-photo album, then pin a photo from Lineups. Each should render a
+  single photo. An existing cell with **Any** and **Fit** should still render
+  a single photo with its usual scaling.
 
 ## License
 
