@@ -82,7 +82,7 @@ export default function render(shadow, ctx) {
   const paired = ["row", "column"].includes(data.pair_layout)
     && data.pair_primary_url && data.pair_mate_url;
   const layout = paired && data.pair_layout === "column" ? "column" : "row";
-  const gap = Math.min(100, Math.max(0, Number(opts.pair_gap ?? 2) || 0));
+  const gap = Math.min(100, Math.max(0, Number(data.pair_gap ?? opts.pair_gap ?? 2) || 0));
   const divider = DIVIDER_COLOURS.get(opts.pair_divider) ?? DIVIDER_COLOURS.get("background");
   const showCaption = data.show_caption !== false && opts.show_caption !== false;
   const caption = showCaption ? captionFor(data) : "";
@@ -100,7 +100,7 @@ export default function render(shadow, ctx) {
       .pi-frame { overflow: hidden; }
       .pi-tiles { position: absolute; inset: 0; display: flex; flex-direction: ${layout}; }
       .pi-tiles:has(.pi-tile + .pi-tile) {
-        --pair-gap: min(${gap}px, 50%);
+        --pair-gap: min(calc(${gap}px / var(--c-zoom, 1)), 50%);
         gap: var(--pair-gap);
       }
       .pi-tiles:has(.pi-tile + .pi-tile)::after {

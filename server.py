@@ -33,6 +33,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import random
 import re
 import secrets
@@ -1923,11 +1924,19 @@ def fetch(
         split = _split_pair(asset, size)
         if split:
             layout, mate_id = split
+            value = options.get("pair_gap")
+            try:
+                gap = min(100, max(0, float(2 if value is None else value)))
+            except (TypeError, ValueError, OverflowError):
+                gap = 0
             w, h = size
-            # Round up so the larger pane on an odd-pixel frame has enough pixels.
-            pane = ((w + 1) // 2, h) if layout == "row" else (w, (h + 1) // 2)
+            axis = w if layout == "row" else h
+            # Match the rendered gap cap and round up for fractional panes.
+            pane_edge = math.ceil((axis - min(gap, axis / 2)) / 2)
+            pane = (pane_edge, h) if layout == "row" else (w, pane_edge)
             pair = {
                 "pair_layout": layout,
+                "pair_gap": gap,
                 "pair_primary_url": _image_url(library_id, asset["asset_id"], pane, full),
                 "pair_mate_url": _image_url(library_id, mate_id, pane, full),
             }

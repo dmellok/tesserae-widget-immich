@@ -452,15 +452,21 @@ def test_an_album_timeline_without_ratios_is_no_proof_of_absence(
 
 
 @pytest.mark.parametrize(
-    ("photo", "size", "layout", "pane"),
-    [(TALL, (801, 480), "row", "w=401&h=480"), (WIDE, (480, 801), "column", "w=480&h=401")],
+    ("photo", "size", "layout", "gap_options", "pane"),
+    [
+        (TALL, (801, 480), "row", {}, "w=400&h=480"),
+        (WIDE, (480, 801), "column", {}, "w=480&h=400"),
+        (TALL, (801, 480), "row", {"pair_gap": 0}, "w=401&h=480"),
+        (TALL, (2960, 1440), "row", {"pair_gap": 100}, "w=1430&h=1440"),
+        (WIDE, (100, 120), "column", {"pair_gap": 100}, "w=100&h=30"),
+    ],
 )
-def test_split_pairs_distinct_photos_in_the_opposite_cell(server, monkeypatch, photo, size, layout, pane):
+def test_split_pairs_distinct_photos_in_the_opposite_cell(server, monkeypatch, photo, size, layout, gap_options, pane):
     candidates = [photo, photo, {**photo, "id": "clip", "type": "VIDEO"},
                   SQUARE, {**photo, "id": "mate"}]
     monkeypatch.setattr(server, "_fetch_random_assets", lambda *a, **kw: candidates)
     result = server.fetch(
-        {"library_id": "home", "mode": "random", "orientation": "splitview", "resolution": "full"},
+        {"library_id": "home", "mode": "random", "orientation": "splitview", "resolution": "full", **gap_options},
         {}, ctx={"cell_w": size[0], "cell_h": size[1]},
     )
     assert result["asset_id"] == photo["id"]
@@ -493,7 +499,7 @@ def test_split_retry_keeps_every_filter_and_has_short_timeout(server, monkeypatc
     opts = {"library_id": "home", "mode": "albums_tags", "orientation": "splitview",
             "match": "all", "album_id": ["shared"], "tag_id": ["tag"]}
     result = server.fetch(opts, {}, ctx={"panel_w": 800, "panel_h": 480})
-    assert result["pair_mate_url"].endswith("/mate?w=400&h=480")
+    assert result["pair_mate_url"].endswith("/mate?w=399&h=480")
     assert calls == [(["shared"], ["tag"], None), (["shared"], ["tag"], server.SPLIT_RETRY_TIMEOUT_S)]
 
 
@@ -515,7 +521,7 @@ def test_split_shared_album_can_use_a_second_timeline_bucket(server, monkeypatch
         {"library_id": "home", "mode": "albums_tags", "orientation": "splitview", "album_id": ["shared"]},
         {}, ctx={"cell_w": 800, "cell_h": 480},
     )
-    assert result["pair_mate_url"].endswith("/partner?w=400&h=480")
+    assert result["pair_mate_url"].endswith("/partner?w=399&h=480")
     assert len(calls) == 2 and calls[1][1] == server.SPLIT_RETRY_TIMEOUT_S
     assert all("albumId=shared" in url for url, _timeout in calls)
 
@@ -550,7 +556,7 @@ def test_split_memory_can_pair_within_one_memory(server, monkeypatch):
     monkeypatch.setattr(server.random, "choice", lambda choices: choices[0])
     opts = {"library_id": "home", "mode": "memory", "orientation": "splitview"}
     result = server.fetch(opts, {}, ctx={"cell_w": 800, "cell_h": 480})
-    assert result["pair_mate_url"].endswith("/mate?w=400&h=480")
+    assert result["pair_mate_url"].endswith("/mate?w=399&h=480")
 
 
 def test_memory_heic_can_use_preview_without_local_decoder(server, monkeypatch):
@@ -564,4 +570,4 @@ def test_memory_heic_can_use_preview_without_local_decoder(server, monkeypatch):
     result = server.fetch(opts, {}, ctx={"cell_w": 800, "cell_h": 480})
     assert result["image_url"].endswith("/tall?w=800&h=480")
     assert "error" not in result
-    assert result["pair_mate_url"].endswith("/mate?w=400&h=480")
+    assert result["pair_mate_url"].endswith("/mate?w=399&h=480")
