@@ -845,7 +845,7 @@ def _pick_asset_random(
         return None
     candidates = _shaped_search(base, key, shapes=shapes)
     return _picked(
-        candidates or [], shapes, ordered=True,
+        candidates or [], ordered=True,
         retry=partial(_fetch_random_assets, base, key, timeout=SPLIT_RETRY_TIMEOUT_S),
     )
 
@@ -1008,7 +1008,7 @@ def _pick_asset_album(
     if picked is not None:
         return picked
     return _picked(
-        _shaped_search(base, key, album_id, shapes=shapes) or [], shapes,
+        _shaped_search(base, key, album_id, shapes=shapes) or [],
         retry=partial(_fetch_random_assets, base, key, album_id, timeout=SPLIT_RETRY_TIMEOUT_S),
     )
 
@@ -1021,7 +1021,7 @@ def _pick_asset_tag(
     if not (base and key and tag_id):
         return None
     return _picked(
-        _shaped_search(base, key, tag_id=tag_id, shapes=shapes) or [], shapes,
+        _shaped_search(base, key, tag_id=tag_id, shapes=shapes) or [],
         retry=partial(_fetch_random_assets, base, key, tag_id=tag_id, timeout=SPLIT_RETRY_TIMEOUT_S),
     )
 
@@ -1075,17 +1075,12 @@ def _selection(options: dict[str, Any]) -> tuple[list[str], list[str], str]:
 
 
 def _picked(
-    pool: list[dict[str, Any]], shapes: frozenset[str] | None = None, *,
+    pool: list[dict[str, Any]], *,
     ordered: bool = False,
     retry: Callable[[], list[dict[str, Any]] | None] | None = None,
 ) -> dict[str, Any] | None:
-    """One random asset from a search result, preferring the wanted shapes,
-    then a format Pillow can draw when there is no HEIF decoder, in the
-    shape ``fetch`` uses."""
-    pool = [a for a in pool if isinstance(a, dict) and a.get("id")]
-    if not pool:
-        return None
-    pool = _prefer_shape(pool, shapes)
+    """Pick from the filtered search results, preferring a browser-friendly
+    format when there is no HEIF decoder."""
     if not pool:
         return None
     if not ordered:
@@ -1259,7 +1254,7 @@ def _pick_asset_every(
     if payload is None:
         raise SearchFailedError("search/random failed")
     return _picked(
-        payload, shapes,
+        payload,
         retry=partial(_fetch_random_assets, base, key, album_ids, tag_ids, timeout=SPLIT_RETRY_TIMEOUT_S),
     )
 
