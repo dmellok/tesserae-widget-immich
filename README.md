@@ -225,6 +225,31 @@ Generate thumbnails → Missing** in Immich, every asset has a
 the local HEIC transcode only runs for the brief window between
 upload and processing.
 
+## Testing
+
+From a Tesserae checkout with its development dependencies installed, run
+the widget suite against the host app. Use Node's module syntax check for
+the browser client.
+
+```sh
+.venv/bin/python -m pytest -q /path/to/tesserae-widget-immich/tests
+node --input-type=module --check < /path/to/tesserae-widget-immich/client.js
+```
+
+To check the rendered result, upload the widget to a test Tesserae instance
+and connect an Immich test album containing at least two photos of each
+orientation. Use photos you can share if you capture screenshots for review.
+
+- In an 800 × 480 cell, draw two portraits from a portrait-only album with
+  **Split view**. In a 480 × 800 cell, use a landscape-only album to verify
+  the stacked layout.
+- Try a zero gap, then a visible gap with both a white and a black divider.
+  Try **Fit with blurred background** and check that the whole foreground
+  photo stays visible in each pane.
+- Use a one-photo album, then pin a photo from Lineups. Each should render a
+  single photo. An existing cell with **Any** and **Fit** should still render
+  a single photo with its usual scaling.
+
 ## License
 
 AGPL-3.0-or-later, same as Tesserae.

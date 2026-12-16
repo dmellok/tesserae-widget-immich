@@ -462,7 +462,7 @@ def _split_pair(asset: dict[str, Any], size: tuple[int, int]) -> tuple[str, str]
             and not candidate.get("isTrashed")
             and _asset_shape(candidate) == photo_shape
         }
-        return random.choice(sorted(mates)) if mates else None  # noqa: S311
+        return random.choice(sorted(mates)) if mates else None
 
     mate = mate_from(asset.get("candidates") or [])
     if mate is None and (retry := asset.get("retry")):
@@ -982,7 +982,7 @@ def _pick_asset_album_timeline(
         return None
 
     def another_bucket() -> list[dict[str, Any]]:
-        index = random.choices(range(len(remaining)), weights=[w for _, w in remaining])[0]  # noqa: S311
+        index = random.choices(range(len(remaining)), weights=[w for _, w in remaining])[0]
         try:
             return _album_bucket_images(
                 base, _api_headers(key), album_id, remaining[index][0], SPLIT_RETRY_TIMEOUT_S
