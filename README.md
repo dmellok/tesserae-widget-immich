@@ -55,6 +55,27 @@ an older server those cells still show their photos, but the editor lists the
 old mode as unavailable and hides the album and tag pickers until you choose
 Albums and tags again.
 
+### One photo a day
+
+In **Random photo** or **Albums and tags**, turn on **Keep photo for the day**
+to keep the same photo or Split view pair across refreshes and restarts.
+The switch is off by default. **Change at** takes a 24-hour time (`HH:MM`)
+in the Tesserae time zone and defaults to `08:00`. The first refresh at or
+after that time picks again. The widget does not wake a sleeping frame.
+When the clocks go back, the first occurrence counts. A time skipped by a
+clock change moves forward by the length of the gap.
+
+The widget tries to avoid the previous pick. A one-photo album can repeat.
+A Lineups pin takes priority, and browsing leaves the daily pick alone.
+**Today's memory** is unchanged, including its fallback to a random photo.
+
+The widget saves only the day and Immich asset IDs in its data folder.
+Each frame gets its own pick when Tesserae supplies a device ID. Renders
+without one share a pick for the same library, filters, orientation and
+schedule. Changing the caption, scale or resolution keeps the photo.
+On refresh the widget checks the saved IDs with the existing asset detail
+request. A deleted photo can be replaced before the next change time.
+
 ### Orientation
 
 The default is **Any**. **Auto** shows each frame photos the shape of the cell

@@ -35,6 +35,8 @@ def test_plugin_manifest_declares_expected_cell_options() -> None:
         "album_id",
         "tag_id",
         "match",
+        "daily",
+        "daily_at",
         "orientation",
         "pair_gap",
         "pair_divider",
@@ -53,7 +55,7 @@ def test_plugin_manifest_declares_expected_cell_options() -> None:
         assert opt["show_if"] == {"mode": "albums_tags"}
     caption_opt = next(o for o in manifest["cell_options"] if o["name"] == "caption_format")
     assert caption_opt["show_if"] == {"show_caption": True}
-    # Every render picks its own photo, so the Lineups arrows draw another.
+    # Lineups can still draw another photo or pin one.
     assert manifest["lineups"] == {"pin_option": "pinned_asset", "noun": "photos", "draw": True}
 
 
