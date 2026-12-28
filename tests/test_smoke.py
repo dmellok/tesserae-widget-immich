@@ -41,6 +41,7 @@ def test_plugin_manifest_declares_expected_cell_options() -> None:
         "pair_gap",
         "pair_divider",
         "scale",
+        "keep_faces",
         "resolution",
         "show_caption",
         "caption_format",

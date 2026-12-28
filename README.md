@@ -163,6 +163,11 @@ mode), and `tag.read` (tag picker). Without
 `tag.read` the tag picker shows "API key needs the tag.read
 permission" instead of your tags.
 
+**Keep faces in frame** is optional and uses Immich's `face.read` permission
+on the existing library key. The widget declares `network:*` because library
+hosts are configured by the operator. The face lookup goes only to the
+selected library and does not follow redirects.
+
 ## Caption format
 
 With **Caption format** blank the caption is the built-in one (date, place,
@@ -210,6 +215,24 @@ unknown `{word}` is printed as it is.
   and surface the upstream error on the cell.
 
 ## Photo size
+
+With **Scale** set to **Fill (crop to cover)**, turn on **Keep faces in
+frame** to position the crop using faces Immich has already detected.
+The switch is off by default. It works with pinned photos and positions
+each pane of **Split view** separately.
+
+The crop leaves space above faces when possible. If a crop would cut
+through a face even with the group as close to the edge as possible, that
+photo uses **Fit**. Fill stays centred when there are no usable boxes,
+Immich refuses or cannot answer the request, or the image dimensions do
+not match the boxes. Photos marked as edited in Immich also stay centred
+because the widget displays the unedited version.
+
+For a selected photo that needs cropping, the widget reads
+`GET /api/faces?id=<asset-id>` on the server. A second photo from an album
+timeline may need an asset detail request to check for edits. The widget
+does not run face detection or save face records. The browser receives
+only positioning instructions alongside the usual photo data.
 
 Set **Scale** to **Fit with blurred background** to show the whole photo
 over a blurred copy that fills the available space.

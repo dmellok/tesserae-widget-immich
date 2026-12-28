@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import http.client
 import json
 import logging
 import math
@@ -354,6 +355,7 @@ SQUARE_TOLERANCE = 0.05  # width / height this close to 1 counts as square
 SEARCH_BATCH = 20  # random photos Immich is asked for at a time
 STRICT_SEARCH_TRIES = 4  # batches searched for a fixed shape before giving up
 SPLIT_RETRY_TIMEOUT_S = 2  # per call when looking for an optional second image
+FRAMING_MAX_BYTES = 1024 * 1024  # cap each optional metadata response
 STRICT_BUCKET_TRIES = 6  # album time buckets read for a fixed shape
 
 
@@ -434,6 +436,7 @@ def _render_pick(
     is_image = str(asset.get("type") or "IMAGE").upper() == "IMAGE" and not asset.get("isTrashed")
     return {
         "asset_id": asset.get("id"),
+        "source": asset,  # server only, for the edit flag and displayed dimensions
         "taken_at": asset.get("localDateTime") or asset.get("fileCreatedAt"),
         "memory_year": memory_year,
         "mime": asset.get("originalMimeType"),
@@ -2118,6 +2121,8 @@ def fetch(
     )
     full = options.get("resolution") == "full"
     pair = {}
+    pane = None
+    mate_id = None
     if not is_pinned and str(options.get("orientation") or "").strip().lower() == "splitview":
         size = _frame_size(ctx)
         split = asset.get("pair") if next_change is not None else _split_pair(asset, size)
@@ -2139,6 +2144,22 @@ def fetch(
                 "pair_primary_url": _image_url(library_id, asset["asset_id"], pane, full),
                 "pair_mate_url": _image_url(library_id, mate_id, pane, full),
             }
+    framing = {}
+    if options.get("scale") == "fill" and options.get("keep_faces") is True:
+        pane = pane or _frame_size(ctx)
+        if crop := _framing(library, asset.get("source") or {}, pane):
+            framing["crop"] = crop
+        if mate_id:
+            mate = next(
+                (
+                    item
+                    for item in (asset.get("candidates") or [])
+                    if isinstance(item, dict) and item.get("id") == mate_id
+                ),
+                {"id": mate_id},
+            )
+            if crop := _framing(library, mate, pane):
+                framing["mate_crop"] = crop
     return {
         "library_name": library.get("name") or library_id,
         "asset_id": asset["asset_id"],
@@ -2152,7 +2173,121 @@ def fetch(
         "mode": mode,
         **({"next_change_at": next_change} if next_change is not None else {}),
         **pair,
+        **framing,
     }
+
+
+# ----- optional Fill positioning --------------------------------------
+
+
+def _face_crop(faces: Any, size: tuple[int, int]) -> dict[str, Any] | None:
+    """Return a CSS crop, never the individual face records. Immich reports
+    each box in its own upright image dimensions, which may be preview-sized."""
+    if not isinstance(faces, list) or min(size) <= 0:
+        return None
+    aspect = None
+    left, top, right, bottom, head = 1.0, 1.0, 0.0, 0.0, 1.0
+    for face in faces:
+        if not isinstance(face, dict):
+            continue
+        values = [
+            face.get(k)
+            for k in (
+                "imageWidth",
+                "imageHeight",
+                "boundingBoxX1",
+                "boundingBoxY1",
+                "boundingBoxX2",
+                "boundingBoxY2",
+            )
+        ]
+        if not all(type(v) is int and -(2**31) <= v < 2**31 for v in values):
+            continue
+        w, h, x1, y1, x2, y2 = values
+        x1, y1, x2, y2 = max(0, x1), max(0, y1), min(w, x2), min(h, y2)
+        if x1 >= x2 or y1 >= y2:
+            continue
+        if aspect is not None and abs((w / h) / aspect - 1) > 0.01:
+            return None
+        aspect = w / h
+        left, right = min(left, x1 / w), max(right, x2 / w)
+        top, bottom = min(top, y1 / h), max(bottom, y2 / h)
+        head = min(head, max(0, y1 - 0.4 * (y2 - y1)) / h)
+    if aspect is None:
+        return None
+
+    frame = size[0] / size[1]
+    width, height = min(1, frame / aspect), min(1, aspect / frame)
+    # Allow two normalised edges whose difference rounds just above the span.
+    if right - left > width + 1e-9 or bottom - top > height + 1e-9:
+        return {"aspect": aspect, "frame": frame, "fit": True}
+
+    def position(start: float, end: float, span: float, aim: float, margin: float) -> float:
+        # CSS percentages are relative to the overflow. Keep the lowest
+        # face in view even if that leaves less room above the highest.
+        if span >= 1:
+            return 50.0
+        ideal = (start + end) / 2 - aim * span
+        origin = max(0, end - span, min(1 - span, margin, ideal))
+        return min(100.0, 100 * origin / (1 - span))
+
+    return {
+        "aspect": aspect,
+        "frame": frame,
+        "x": position(left, right, width, 0.5, left),
+        "y": position(top, bottom, height, 0.4, head),
+    }
+
+
+def _framing(
+    library: dict[str, Any], photo: dict[str, Any], size: tuple[int, int]
+) -> dict[str, Any] | None:
+    """One optional, bounded read for the chosen image. An album timeline
+    mate can need an asset detail first to check for edits."""
+    asset_id = photo.get("id")
+    if min(size) <= 0 or not isinstance(asset_id, str) or not _ASSET_ID_RE.fullmatch(asset_id):
+        return None
+    try:
+        base = urllib.parse.urlsplit(library["url"])
+        key = _unwrap_token(library.get("api_key_secret", ""))
+        if (
+            not key
+            or not base.hostname
+            or base.username is not None
+            or base.scheme not in ("http", "https")
+        ):
+            return None
+        # Never follow a redirect with the library's key. Both optional
+        # requests go only to this saved server, with no retries.
+        connection = (
+            http.client.HTTPSConnection if base.scheme == "https" else http.client.HTTPConnection
+        )
+        host = base.hostname
+
+        def read(path: str) -> Any:
+            with contextlib.closing(connection(host, base.port, timeout=1)) as client:
+                client.request("GET", base.path.rstrip("/") + path, headers=_api_headers(key))
+                with client.getresponse() as response:
+                    if response.status != 200:
+                        return None
+                    body = response.read(FRAMING_MAX_BYTES + 1)
+                    return json.loads(body) if len(body) <= FRAMING_MAX_BYTES else None
+
+        if "isEdited" not in photo and "originalMimeType" not in photo:
+            photo = read(f"/api/assets/{asset_id}")
+            if not isinstance(photo, dict) or photo.get("id") != asset_id:
+                return None
+        # /faces applies Immich edits. The widget asks for the unedited
+        # image, so even a same-aspect flip could put faces on the wrong side.
+        if photo.get("isEdited") or photo.get("isTrashed") or photo.get("type", "IMAGE") != "IMAGE":
+            return None
+        w, h = photo.get("width"), photo.get("height")
+        if _shape_of(w, h) and w * size[1] == h * size[0]:
+            return None  # Fill has nothing to crop.
+        return _face_crop(read(f"/api/faces?id={asset_id}"), size)
+    except Exception as exc:
+        logger.debug("picture_immich: face framing unavailable (%s)", type(exc).__name__)
+        return None
 
 
 # ----- admin blueprint ------------------------------------------------
