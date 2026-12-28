@@ -30,18 +30,20 @@ which proxies to Immich's preview endpoint with the stored key.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
 import math
+import os
 import random
 import re
 import secrets
 import time
 import urllib.parse
 import warnings
-from collections.abc import Callable
-from datetime import UTC, datetime
+from collections.abc import Callable, Iterator
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -65,6 +67,7 @@ import urllib.request
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 from app.plugin_http import fetch_json
+from app.tz_resolve import app_timezone
 
 # HEIC / HEIF support is optional but high-value: most iPhone photos
 # arrive HEIC, and Immich v2.x serves only the original file. When
@@ -428,6 +431,7 @@ def _render_pick(
     shape: str | None = None,
     retry: Callable[[], list[dict[str, Any]] | None] | None = None,
 ) -> dict[str, Any]:
+    is_image = str(asset.get("type") or "IMAGE").upper() == "IMAGE" and not asset.get("isTrashed")
     return {
         "asset_id": asset.get("id"),
         "taken_at": asset.get("localDateTime") or asset.get("fileCreatedAt"),
@@ -435,14 +439,16 @@ def _render_pick(
         "mime": asset.get("originalMimeType"),
         "location": _location_of(asset),
         "place": _place_of(asset),
-        "shape": (shape or _asset_shape(asset)) if str(asset.get("type") or "IMAGE").upper() == "IMAGE"
-        and not asset.get("isTrashed") else None,
+        "is_image": is_image,
+        "shape": (shape or _asset_shape(asset)) if is_image else None,
         "candidates": candidates,
         "retry": retry,
     }
 
 
-def _split_pair(asset: dict[str, Any], size: tuple[int, int]) -> tuple[str, str] | None:
+def _split_pair(
+    asset: dict[str, Any], size: tuple[int, int], avoid: frozenset[str] = frozenset()
+) -> tuple[str, str] | None:
     frame_shape = _shape_of(*size)
     photo_shape = asset.get("shape")
     if (frame_shape, photo_shape) not in (("landscape", "portrait"), ("portrait", "landscape")):
@@ -462,7 +468,7 @@ def _split_pair(asset: dict[str, Any], size: tuple[int, int]) -> tuple[str, str]
             and not candidate.get("isTrashed")
             and _asset_shape(candidate) == photo_shape
         }
-        return random.choice(sorted(mates)) if mates else None
+        return random.choice(sorted(mates - avoid or mates)) if mates else None
 
     mate = mate_from(asset.get("candidates") or [])
     if mate is None and (retry := asset.get("retry")):
@@ -721,7 +727,9 @@ def _location_of(asset: dict[str, Any]) -> str | None:
     return ", ".join(dict.fromkeys(parts)) or None
 
 
-def _detail_asset(base: str, key: str, asset_id: str) -> dict[str, Any] | None:
+def _detail_asset(
+    base: str, key: str, asset_id: str, *, held: bool = False
+) -> dict[str, Any] | None:
     """Fetch ``GET /api/assets/{id}`` (which always loads the exif
     relation) so the caller can read the place from it. One extra round trip, paid
     only when the asset payload in hand had no ``exifInfo``."""
@@ -729,12 +737,17 @@ def _detail_asset(base: str, key: str, asset_id: str) -> dict[str, Any] | None:
         payload = fetch_json(
             f"{base}/api/assets/{urllib.parse.quote(asset_id, safe='')}",
             headers=_api_headers(key),
-            timeout=HTTP_TIMEOUT_S,
+            timeout=2 if held else HTTP_TIMEOUT_S,
+            retries=0 if held else 1,
         )
     except Exception as exc:
         logger.info(
             "picture_immich: asset detail fetch failed for %s: %s", asset_id, exc
         )
+        # A timeout or a busy server does not mean today's photo is gone.
+        # The image proxy may still be able to serve it without a caption.
+        if held and not (isinstance(exc, urllib.error.HTTPError) and exc.code in (403, 404, 410)):
+            return {"id": asset_id}
         return None
     return payload if isinstance(payload, dict) else None
 
@@ -749,6 +762,11 @@ def _is_browser_friendly(mime: str | None) -> bool:
     return any(
         mime.endswith(suffix) for suffix in ("/jpeg", "/jpg", "/png", "/webp", "/gif")
     )
+
+
+def _missing_decoder(asset: dict[str, Any]) -> bool:
+    mime = asset.get("mime")
+    return not _HEIF_AVAILABLE and isinstance(mime, str) and "heic" in mime.lower()
 
 
 def _fetch_random_assets(
@@ -1719,26 +1737,203 @@ def _frame_listing(
     return shown, len(shown) if complete else round(total * len(shown) / len(items))
 
 
-def _pinned_asset(library: dict[str, Any], asset_id: str) -> dict[str, Any] | None:
+def _pinned_asset(
+    library: dict[str, Any], asset_id: str, *, held: bool = False
+) -> dict[str, Any] | None:
     """The photo a cell is pinned to, from its detail record (date, place and
     type in one call), or None when it is gone or not a usable image."""
     base = library.get("url", "").rstrip("/")
     key = _unwrap_token(library.get("api_key_secret", ""))
-    if not (base and key and _ASSET_ID_RE.match(asset_id)):
+    if not (base and key and isinstance(asset_id, str) and _ASSET_ID_RE.fullmatch(asset_id)):
         return None
-    asset = _detail_asset(base, key, asset_id)
+    if held:
+        asset = _detail_asset(base, key, asset_id, held=True)
+    else:
+        asset = _detail_asset(base, key, asset_id)
     if not asset or asset.get("id") != asset_id or asset.get("isTrashed"):
         return None
     if str(asset.get("type") or "IMAGE").upper() != "IMAGE":
         return None
-    return {
-        "asset_id": asset_id,
-        "taken_at": asset.get("localDateTime") or asset.get("fileCreatedAt"),
-        "memory_year": None,
-        "mime": asset.get("originalMimeType"),
-        "location": _location_of(asset),
-        "place": _place_of(asset),
-    }
+    return _render_pick(asset, [])
+
+
+# ----- one random photo per local day ---------------------------------
+
+
+def _daily_window(now: datetime, at: str) -> tuple[str, float]:
+    """Compare instants so a repeated hour never turns the day back. A
+    missing wall time moves forward by the gap. Tomorrow is a calendar day
+    away, which need not be 24 hours."""
+    hour, minute = map(int, at.split(":"))
+    boundary = now.replace(hour=hour, minute=minute, second=0, microsecond=0, fold=0)
+    if now.timestamp() < boundary.timestamp():
+        return (now.date() - timedelta(days=1)).isoformat(), boundary.timestamp()
+    return now.date().isoformat(), (boundary + timedelta(days=1)).timestamp()
+
+
+@contextlib.contextmanager
+def _daily_lock(path: Path) -> Iterator[None]:
+    """Serialize just this selection across render threads and workers.
+    The lock stays on a separate file when the record is replaced."""
+    with path.with_suffix(".lock").open("a+b") as lock:
+        if os.name == "nt":
+            import msvcrt
+
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                yield
+            finally:
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            yield
+
+
+def _daily_read(path: Path) -> dict[str, Any]:
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return record if isinstance(record, dict) else {}
+
+
+def _daily_draw(
+    library: dict[str, Any],
+    draw: Callable[[], dict[str, Any] | None],
+    avoid: frozenset[str],
+    multiple_sources: bool,
+) -> dict[str, Any] | None:
+    """Prefer another image in the already filtered pool. A timeline entry
+    only carries an id and a ratio, so get its caption from the detail."""
+
+    def valid(pick: dict[str, Any]) -> bool:
+        asset_id = pick.get("asset_id")
+        return bool(
+            pick.get("is_image", True)
+            and isinstance(asset_id, str)
+            and _ASSET_ID_RE.fullmatch(asset_id)
+        )
+
+    asset = draw()
+    if not asset:
+        return None
+    fallback = asset if valid(asset) else None
+    if fallback and asset["asset_id"] not in avoid and not _missing_decoder(asset):
+        return asset
+    pool = asset.get("candidates", [])
+    for other in pool:
+        alt = _render_pick(other, pool, retry=asset.get("retry"))
+        if not valid(alt) or alt["asset_id"] in avoid:
+            continue
+        if alt["mime"]:
+            if _HEIF_AVAILABLE or _is_browser_friendly(alt["mime"]):
+                return alt
+            continue
+        # Limit optional detail reads even on a very large album.
+        detail = _pinned_asset(library, alt["asset_id"], held=True)
+        if detail and not _missing_decoder(detail):
+            detail.update(
+                candidates=pool, retry=asset.get("retry"), shape=alt["shape"] or detail["shape"]
+            )
+            return detail
+        break
+    # Only retry when another source, batch or time bucket is available.
+    # A one-photo album repeats without a second search.
+    if multiple_sources or asset.get("retry"):
+        with contextlib.suppress(NoShapeMatchError, SearchFailedError):
+            alternate = draw()
+            if alternate and valid(alternate) and not _missing_decoder(alternate):
+                return alternate
+    return fallback
+
+
+def _daily_pick(
+    library: dict[str, Any],
+    options: dict[str, Any],
+    ctx: dict[str, Any],
+    draw: Callable[[], dict[str, Any] | None],
+    at: str,
+) -> tuple[dict[str, Any] | None, float]:
+    zone = app_timezone()
+    orientation = str(options.get("orientation") or "any").strip().lower()
+    size = _frame_size(ctx)
+    split = orientation == "splitview"
+    # Ignore presentation options. Rebuild the URLs and captions for this
+    # render, and never persist the source pool, a retry callback or a key.
+    shapes = _wanted_shapes(options, ctx)
+    sources = sorted(key for key, _ in _lineup_scopes(options, library["id"]))
+    scope = [
+        library["id"],
+        library.get("url"),
+        ctx.get("target_device_id") or "",
+        sources,
+        orientation,
+        sorted(shapes or ()),
+        _shape_of(*size) if split else None,
+        str(zone),
+        at,
+    ]
+    key = hashlib.sha256(json.dumps(scope).encode()).hexdigest()[:24]
+    path = _data_dir() / f"daily_{key}.json"
+    # Native Screen renders through /_test/render with preview and settled
+    # both true. An editor preview may read today's pick but never set it.
+    save = ctx.get("settled", not ctx.get("preview")) and not options.get(PIN_OPTION)
+    with contextlib.ExitStack() as stack:
+        # Cached renders can check their photos in parallel. On a miss,
+        # read again under the lock in case another worker picked first.
+        locked = False
+        checked = None
+        while True:
+            day, next_change = _daily_window(datetime.now(zone), at)
+            record = _daily_read(path)
+            previous = record.get("asset_id")
+            mate = record.get("mate")
+            if record.get("day") == day and previous and previous != checked:
+                checked = previous
+                held = _pinned_asset(library, previous, held=True)
+                if (
+                    held
+                    and isinstance(shapes, StrictShapes)
+                    and held["shape"]
+                    and held["shape"] not in shapes
+                ):
+                    held = None
+                if held and not _missing_decoder(held):
+                    if (
+                        split
+                        and mate
+                        and mate != previous
+                        and _pinned_asset(library, mate, held=True)
+                    ):
+                        held["pair"] = ("row" if size[0] > size[1] else "column", mate)
+                    return held, next_change
+            if locked or not save:
+                break
+            try:
+                stack.enter_context(_daily_lock(path))
+                locked = True
+            except OSError as exc:
+                logger.info("picture_immich: daily lock unavailable: %s", exc)
+                break
+        avoid = frozenset(i for i in (previous, mate) if isinstance(i, str))
+        asset = _daily_draw(library, draw, avoid, len(sources) > 1)
+        if not asset or _missing_decoder(asset):
+            return asset, next_change
+        pair = _split_pair(asset, size, avoid) if split else None
+        asset["pair"] = pair
+        if locked:
+            entry = {"day": day, "asset_id": asset["asset_id"], "mate": pair[1] if pair else None}
+            tmp = path.with_suffix(".tmp")
+            try:
+                tmp.write_text(json.dumps(entry), encoding="utf-8")
+                tmp.replace(path)
+            except OSError as exc:
+                logger.info("picture_immich: daily selection not saved: %s", exc)
+        return asset, next_change
 
 
 # ----- plugin contract ------------------------------------------------
@@ -1837,23 +2032,36 @@ def fetch(
     if pinned:
         asset = _pinned_asset(library, pinned)
     is_pinned = asset is not None
+    next_change = None
     try:
         if asset is not None:
             pass  # pinned: nothing to pick
-        elif mode == "random":
-            asset = _pick_asset_random(library, shapes)
-        elif mode in COLLECTION_MODES:
-            album_ids, tag_ids, match = _selection(options)
-            if not (album_ids or tag_ids):
-                return {"error": "Pick an album or a tag in the cell editor."}
+        elif mode == "random" or mode in COLLECTION_MODES:
+            every = False
+            if mode == "random":
+                draw = partial(_pick_asset_random, library, shapes)
+            else:
+                album_ids, tag_ids, match = _selection(options)
+                if not (album_ids or tag_ids):
+                    return {"error": "Pick an album or a tag in the cell editor."}
+                every = match == "all" and len(album_ids) + len(tag_ids) > 1
+                draw = partial(_pick_asset_collection, library, album_ids, tag_ids, match, shapes)
             try:
-                asset = _pick_asset_collection(library, album_ids, tag_ids, match, shapes)
+                # Lineups arrows request an independent draw, never a new daily pick.
+                browsing = "_draw" in options or "_browse" in options
+                if options.get("daily") is True and not browsing:
+                    at = str(options.get("daily_at") or "08:00").strip()
+                    if not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", at):
+                        return {"error": "Enter Change at as a 24-hour time (HH:MM)."}
+                    asset, next_change = _daily_pick(library, options, ctx, draw, at)
+                else:
+                    asset = draw()
             except SearchFailedError:
                 return {
                     "error": "Immich did not answer the search for photos in every "
                     "chosen album and tag. Check the library connection."
                 }
-            if asset is None and match == "all" and len(album_ids) + len(tag_ids) > 1:
+            if asset is None and every:
                 return {
                     "error": "No photo of yours is in every chosen album with every "
                     "chosen tag. Set Match to Any album or tag, or choose fewer. "
@@ -1880,11 +2088,7 @@ def fetch(
     # Friendlier error when the chosen asset is HEIC and the host
     # doesn't have ``pillow-heif`` installed. Better to surface
     # "install pillow-heif" than paint a blank tile.
-    if (
-        not _HEIF_AVAILABLE
-        and isinstance(asset.get("mime"), str)
-        and "heic" in asset["mime"].lower()
-    ):
+    if _missing_decoder(asset):
         return {
             "error": (
                 "This asset is HEIC and the Tesserae host has no HEIF decoder. "
@@ -1916,7 +2120,7 @@ def fetch(
     pair = {}
     if not is_pinned and str(options.get("orientation") or "").strip().lower() == "splitview":
         size = _frame_size(ctx)
-        split = _split_pair(asset, size)
+        split = asset.get("pair") if next_change is not None else _split_pair(asset, size)
         if split:
             layout, mate_id = split
             value = options.get("pair_gap")
@@ -1946,6 +2150,7 @@ def fetch(
         "scale": options.get("scale") or "fit",
         "show_caption": bool(options.get("show_caption", True)),
         "mode": mode,
+        **({"next_change_at": next_change} if next_change is not None else {}),
         **pair,
     }
 

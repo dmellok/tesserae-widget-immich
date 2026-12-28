@@ -77,6 +77,22 @@
       "help": "Any: a photo from any chosen album or tag. Every: only photos that are in every chosen album and carry every chosen tag. Every only finds photos owned by the API key's user, so other members' photos in a shared album are left out; Any includes them."
     },
     {
+      "name": "daily",
+      "type": "boolean",
+      "label": "Keep photo for the day",
+      "default": false,
+      "show_if": {"mode": ["random", "albums_tags"]},
+      "help": "Keep the same random photo or Split view pair across refreshes and restarts."
+    },
+    {
+      "name": "daily_at",
+      "type": "string",
+      "label": "Change at",
+      "default": "08:00",
+      "show_if": {"daily": true},
+      "help": "24-hour time (HH:MM) in the Tesserae time zone. The photo changes on the first refresh at or after this time."
+    },
+    {
       "name": "orientation",
       "type": "select",
       "label": "Orientation",
