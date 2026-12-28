@@ -1910,8 +1910,10 @@ def _daily_pick(
                         split
                         and mate
                         and mate != previous
-                        and _pinned_asset(library, mate, held=True)
+                        and (partner := _pinned_asset(library, mate, held=True))
                     ):
+                        # Reuse the detail we just fetched for the second crop.
+                        held["candidates"] = [partner["source"]]
                         held["pair"] = ("row" if size[0] > size[1] else "column", mate)
                     return held, next_change
             if locked or not save:

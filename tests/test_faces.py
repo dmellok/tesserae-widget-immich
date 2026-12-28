@@ -258,3 +258,23 @@ def test_no_credentials_or_unusable_address(server, api):
     assert server._framing({**LIB, "api_key_secret": ""}, photo("a"), (500, 500)) is None
     assert server._framing(LIB, photo("../other?param=1"), (500, 500)) is None
     assert not api.calls
+
+
+def test_daily_split_keeps_both_crops_and_handles_lost_permission(api, server, monkeypatch):
+    assets = {name: photo(name, 600, 1200) for name in ("a", "b")}
+    api.pool = list(assets.values())
+    monkeypatch.setattr(server, "_detail_asset", lambda base, key, name, **kw: assets[name])
+    api.responses["/photos/api/faces?id=a"] = (200, [box(20, 0, 130, 120, 600, 1200)])
+    api.responses["/photos/api/faces?id=b"] = (200, [box(20, 1100, 130, 1200, 600, 1200)])
+    opts = {"orientation": "splitview", "daily": True, "pair_gap": 20}
+    ctx = {"cell_w": 980, "cell_h": 480, "target_device_id": "desk"}
+    first = api.fetch(ctx, **opts)
+    assert first["next_change_at"] and first["crop"]["y"] == 0
+    assert first["mate_crop"]["y"] == 100
+    api.pool = []
+    api.requests.clear()
+    assert api.fetch(ctx, **opts) == first
+    assert [r[1] for r in api.requests] == ["/photos/api/faces?id=a", "/photos/api/faces?id=b"]
+    api.responses["/photos/api/faces?id=b"] = (403, {})
+    first.pop("mate_crop")
+    assert api.fetch(ctx, **opts) == first
