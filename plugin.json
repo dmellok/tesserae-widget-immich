@@ -1,8 +1,9 @@
 {
   "tesserae_compat": "1.x",
   "name": "Picture, Immich",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "kind": "widget",
+  "requires": ["network:*"],
   "description": "Full-bleed photos from your Immich library. Connect one or more Immich servers under Widgets \u2192 Immich, then pick a library + mode per cell. Default mode is today's memory (on this day in past years). Random photo, and random from any mix of albums and tags, also supported.",
   "icon": "ph-images-square",
   "supports": {
@@ -75,6 +76,22 @@
         }
       ],
       "help": "Any: a photo from any chosen album or tag. Every: only photos that are in every chosen album and carry every chosen tag. Every only finds photos owned by the API key's user, so other members' photos in a shared album are left out; Any includes them."
+    },
+    {
+      "name": "daily",
+      "type": "boolean",
+      "label": "Keep photo for the day",
+      "default": false,
+      "show_if": {"mode": ["random", "albums_tags"]},
+      "help": "Keep the same random photo or Split view pair across refreshes and restarts."
+    },
+    {
+      "name": "daily_at",
+      "type": "string",
+      "label": "Change at",
+      "default": "08:00",
+      "show_if": {"daily": true},
+      "help": "24-hour time (HH:MM) in the Tesserae time zone. The photo changes on the first refresh at or after this time."
     },
     {
       "name": "orientation",
@@ -162,6 +179,14 @@
           "label": "Fit with blurred background"
         }
       ]
+    },
+    {
+      "name": "keep_faces",
+      "type": "boolean",
+      "label": "Keep faces in frame",
+      "default": false,
+      "show_if": {"scale": "fill"},
+      "help": "Use saved Immich face boxes to position the crop. If the faces cannot all fit, show the whole photo. Needs face.read on the Immich API key. Without it, Fill stays centred."
     },
     {
       "name": "resolution",

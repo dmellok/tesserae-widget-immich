@@ -22,6 +22,26 @@ function objectFitFor(scale) {
   }
 }
 
+function applyCrop(photo, crop) {
+  if (!crop) return;
+  const matches = (actual, expected) =>
+    Number.isFinite(expected) && expected > 0 && Math.abs(actual / expected - 1) <= 0.01;
+  const position = () => {
+    // Compare the actual image after EXIF rotation and the actual pane.
+    // A different preview or a pane that expanded after an error stays centred.
+    const box = photo.getBoundingClientRect();
+    const aspect = photo.naturalWidth / photo.naturalHeight;
+    if (!matches(aspect, crop.aspect) || !matches(box.width / box.height, crop.frame)) return;
+    if (crop.fit === true) {
+      photo.style.objectFit = "contain";
+    } else if ([crop.x, crop.y].every((v) => Number.isFinite(v) && v >= 0 && v <= 100)) {
+      photo.style.objectPosition = `${crop.x}% ${crop.y}%`;
+    }
+  };
+  if (photo.complete) position();
+  else photo.addEventListener("load", position, { once: true });
+}
+
 const DIVIDER_COLOURS = new Map([
   ["background", "var(--surface-sunken)"],
   ["white", "#fff"],
@@ -152,6 +172,12 @@ export default function render(shadow, ctx) {
       ${caption ? `<div class="pi-caption">${escapeHtml(caption)}</div>` : ""}
     </div>`;
 
+  if (scale === "fill" && (data.crop || data.mate_crop)) {
+    const photos = shadow.querySelectorAll(".pi-photo");
+    applyCrop(photos[0], data.crop);
+    if (paired) applyCrop(photos[1], data.mate_crop);
+  }
+
   if (paired) {
     const tiles = shadow.querySelector(".pi-tiles");
     const primary = tiles.firstElementChild;
@@ -164,6 +190,11 @@ export default function render(shadow, ctx) {
         // request could still be loading when Tesserae captures the frame.
         failed.remove();
         if (failed === primary) captionElement?.remove();
+        const remaining = tiles.querySelector(".pi-photo");
+        if (remaining && (data.crop || data.mate_crop)) {
+          remaining.style.objectFit = "";
+          remaining.style.objectPosition = "";
+        }
         if (!tiles.childElementCount) {
           tiles.outerHTML = '<div class="bleed-empty">No photo to display.</div>';
         }

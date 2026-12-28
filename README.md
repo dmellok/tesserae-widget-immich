@@ -55,6 +55,27 @@ an older server those cells still show their photos, but the editor lists the
 old mode as unavailable and hides the album and tag pickers until you choose
 Albums and tags again.
 
+### One photo a day
+
+In **Random photo** or **Albums and tags**, turn on **Keep photo for the day**
+to keep the same photo or Split view pair across refreshes and restarts.
+The switch is off by default. **Change at** takes a 24-hour time (`HH:MM`)
+in the Tesserae time zone and defaults to `08:00`. The first refresh at or
+after that time picks again. The widget does not wake a sleeping frame.
+When the clocks go back, the first occurrence counts. A time skipped by a
+clock change moves forward by the length of the gap.
+
+The widget tries to avoid the previous pick. A one-photo album can repeat.
+A Lineups pin takes priority, and browsing leaves the daily pick alone.
+**Today's memory** is unchanged, including its fallback to a random photo.
+
+The widget saves only the day and Immich asset IDs in its data folder.
+Each frame gets its own pick when Tesserae supplies a device ID. Renders
+without one share a pick for the same library, filters, orientation and
+schedule. Changing the caption, scale or resolution keeps the photo.
+On refresh the widget checks the saved IDs with the existing asset detail
+request. A deleted photo can be replaced before the next change time.
+
 ### Orientation
 
 The default is **Any**. **Auto** shows each frame photos the shape of the cell
@@ -142,6 +163,11 @@ mode), and `tag.read` (tag picker). Without
 `tag.read` the tag picker shows "API key needs the tag.read
 permission" instead of your tags.
 
+**Keep faces in frame** is optional and uses Immich's `face.read` permission
+on the existing library key. The widget declares `network:*` because library
+hosts are configured by the operator. The face lookup goes only to the
+selected library and does not follow redirects.
+
 ## Caption format
 
 With **Caption format** blank the caption is the built-in one (date, place,
@@ -189,6 +215,24 @@ unknown `{word}` is printed as it is.
   and surface the upstream error on the cell.
 
 ## Photo size
+
+With **Scale** set to **Fill (crop to cover)**, turn on **Keep faces in
+frame** to position the crop using faces Immich has already detected.
+The switch is off by default. It works with pinned photos and positions
+each pane of **Split view** separately.
+
+The crop leaves space above faces when possible. If a crop would cut
+through a face even with the group as close to the edge as possible, that
+photo uses **Fit**. Fill stays centred when there are no usable boxes,
+Immich refuses or cannot answer the request, or the image dimensions do
+not match the boxes. Photos marked as edited in Immich also stay centred
+because the widget displays the unedited version.
+
+For a selected photo that needs cropping, the widget reads
+`GET /api/faces?id=<asset-id>` on the server. A second photo from an album
+timeline may need an asset detail request to check for edits. The widget
+does not run face detection or save face records. The browser receives
+only positioning instructions alongside the usual photo data.
 
 Set **Scale** to **Fit with blurred background** to show the whole photo
 over a blurred copy that fills the available space.
